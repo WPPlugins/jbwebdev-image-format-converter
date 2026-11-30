@@ -1,0 +1,271 @@
+# Copyright (C) 2024 JBWEBDEV Image Format Converter
+# This file is distributed under the same license as the JBWEBDEV Image Format Converter plugin.
+msgid ""
+msgstr ""
+"Project-Id-Version: JBWEBDEV Image Format Converter 1.0.0\n"
+"Report-Msgid-Bugs-To: https://github.com/jbwebdev-image-format-converter/issues\n"
+"POT-Creation-Date: 2024-01-01T00:00:00+00:00\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language-Team: LANGUAGE <LL@li.org>\n"
+"Language: \n"
+"Plural-Forms: nplurals=INTEGER; plural=EXPRESSION;\n"
+"X-Generator: WP-CLI 2.8.0\n"
+"X-Domain: jbwebdev-image-format-converter\n"
+
+#. Plugin Name of the plugin.
+msgid "JBWEBDEV Image Format Converter"
+msgstr ""
+
+#. Description of the plugin.
+msgid "Automatically converts uploaded images to WebP format and serves them to supporting browsers."
+msgstr ""
+
+#: includes/class-settings.php
+msgid "General Settings"
+msgstr ""
+
+#: includes/class-settings.php
+msgid "Configure how JBWEBDEV Image Format Converter converts and serves your images."
+msgstr ""
+
+#: includes/class-settings.php
+msgid "WebP Quality"
+msgstr ""
+
+#: includes/class-settings.php
+msgid "Keep Original Files"
+msgstr ""
+
+#: includes/class-settings.php
+msgid "Auto-Convert on Upload"
+msgstr ""
+
+#: includes/class-settings.php
+msgid "Backup Folder Name"
+msgstr ""
+
+#: includes/class-settings.php
+msgid "Enable URL Rewriting"
+msgstr ""
+
+#: includes/class-settings.php
+msgid "WebP compression quality (1–100). Default: 82. Higher values = larger files with better quality."
+msgstr ""
+
+#: includes/class-settings.php
+msgid "Keep original files after conversion"
+msgstr ""
+
+#: includes/class-settings.php
+msgid "When enabled, original JPEG/PNG files are preserved alongside the WebP versions."
+msgstr ""
+
+#: includes/class-settings.php
+msgid "Automatically convert images when uploaded"
+msgstr ""
+
+#: includes/class-settings.php
+msgid "When enabled, every new image upload is automatically converted to WebP."
+msgstr ""
+
+#: includes/class-settings.php
+msgid "Sub-folder name within the uploads directory where original files are backed up. Default: webp-originals"
+msgstr ""
+
+#: includes/class-settings.php
+msgid "Serve WebP to browsers that support it"
+msgstr ""
+
+#: includes/class-settings.php
+msgid "Rewrites image URLs in HTML output so WebP-capable browsers receive .webp files automatically."
+msgstr ""
+
+#: includes/class-settings.php
+msgid "Save Settings"
+msgstr ""
+
+#: includes/class-converter.php
+msgid "Post is not an attachment."
+msgstr ""
+
+#: includes/class-converter.php
+msgid "Attachment file not found."
+msgstr ""
+
+#: includes/class-converter.php
+msgid "File is outside the uploads directory."
+msgstr ""
+
+#. translators: %s: MIME type string
+#: includes/class-converter.php
+msgid "MIME type not supported for conversion: %s"
+msgstr ""
+
+#: includes/class-converter.php
+msgid "Conversion complete."
+msgstr ""
+
+#: includes/class-converter.php
+msgid "All conversion attempts failed."
+msgstr ""
+
+#: includes/class-converter.php
+msgid "Source file does not exist."
+msgstr ""
+
+#: includes/class-converter.php
+msgid "Source path is outside the uploads directory."
+msgstr ""
+
+#: includes/class-converter.php
+msgid "WebP file already exists."
+msgstr ""
+
+#: includes/class-converter.php
+msgid "Converted via WP_Image_Editor."
+msgstr ""
+
+#: includes/class-converter.php
+msgid "Converted via GD."
+msgstr ""
+
+#: includes/class-converter.php
+msgid "Converted via Imagick."
+msgstr ""
+
+#: includes/class-converter.php
+msgid "No suitable image library available for WebP conversion."
+msgstr ""
+
+#: includes/class-bulk-processor.php
+msgid "Insufficient permissions."
+msgstr ""
+
+#: includes/class-bulk-processor.php
+msgid "Bulk conversion stopped by user."
+msgstr ""
+
+#: includes/class-bulk-processor.php
+msgid "Bulk conversion complete."
+msgstr ""
+
+#: includes/class-plugin.php
+msgid "JBWEBDEV Image Format Converter:"
+msgstr ""
+
+#: includes/class-plugin.php
+msgid "Your server does not appear to support WebP encoding (GD with WebP or Imagick with WebP). Automatic conversion is disabled until WebP support is available. Please contact your hosting provider."
+msgstr ""
+
+#: admin/class-admin.php
+msgid "Starting bulk conversion…"
+msgstr ""
+
+#: admin/class-admin.php
+msgid "Processing batch…"
+msgstr ""
+
+#: admin/class-admin.php
+msgid "Bulk conversion complete!"
+msgstr ""
+
+#: admin/class-admin.php
+msgid "Conversion stopped."
+msgstr ""
+
+#: admin/class-admin.php
+msgid "An error occurred. Please try again."
+msgstr ""
+
+#: admin/class-admin.php
+msgid "Stopping after current batch…"
+msgstr ""
+
+#: admin/class-admin.php
+msgid "Converted"
+msgstr ""
+
+#: admin/class-admin.php
+msgid "Skipped"
+msgstr ""
+
+#: admin/class-admin.php
+msgid "Failed"
+msgstr ""
+
+#: admin/views/settings-page.php
+msgid "WebP Not Supported"
+msgstr ""
+
+#: admin/views/settings-page.php
+msgid "Your server does not have GD with WebP or Imagick with WebP available. Conversion is disabled. Please contact your host."
+msgstr ""
+
+#: admin/views/settings-page.php
+msgid "Settings"
+msgstr ""
+
+#: admin/views/settings-page.php
+msgid "Conversion Stats"
+msgstr ""
+
+#: admin/views/settings-page.php
+msgid "Total Images"
+msgstr ""
+
+#: admin/views/settings-page.php
+msgid "Converted"
+msgstr ""
+
+#: admin/views/settings-page.php
+msgid "Pending"
+msgstr ""
+
+#: admin/views/settings-page.php
+msgid "Bulk Conversion"
+msgstr ""
+
+#. translators: 1: pending image count, 2: batch size
+#: admin/views/settings-page.php
+msgid "Convert %1$s remaining image(s) to WebP in batches of %2$s."
+msgstr ""
+
+#: admin/views/settings-page.php
+msgid "Start Bulk Conversion"
+msgstr ""
+
+#: admin/views/settings-page.php
+msgid "Stop"
+msgstr ""
+
+#: admin/views/settings-page.php
+msgid "Conversion Log"
+msgstr ""
+
+#: admin/views/settings-page.php
+msgid "Server Configuration"
+msgstr ""
+
+#: admin/views/settings-page.php
+msgid "For best performance, add these rules to your server config to serve WebP natively (no PHP overhead)."
+msgstr ""
+
+#: admin/views/settings-page.php
+msgid "Copy"
+msgstr ""
+
+#: admin/views/settings-page.php
+msgid "Apply to .htaccess"
+msgstr ""
+
+#: admin/views/settings-page.php
+msgid "WebP rules added to .htaccess successfully."
+msgstr ""
+
+#: admin/views/settings-page.php
+msgid "Could not write to .htaccess. Please add the rules manually."
+msgstr ""
