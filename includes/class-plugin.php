@@ -61,18 +61,18 @@ class Plugin {
 	private Rewriter $rewriter;
 
 	/**
-	 * Admin instance.
+	 * Admin instance (instantiated only on admin requests).
 	 *
-	 * @var \JB_Webdev_Image_Format_Converter\Admin\Admin
+	 * @var \JB_Webdev_Image_Format_Converter\Admin\Admin|null
 	 */
-	private Admin\Admin $admin;
+	private ?Admin\Admin $admin = null;
 
 	/**
 	 * Plugin_Details instance ("View details" link and dialog on the Plugins screen).
 	 *
-	 * @var \JB_Webdev_Image_Format_Converter\Admin\Plugin_Details
+	 * @var \JB_Webdev_Image_Format_Converter\Admin\Plugin_Details|null
 	 */
-	private Admin\Plugin_Details $plugin_details;
+	private ?Admin\Plugin_Details $plugin_details = null;
 
 	/**
 	 * Cron hook name used to run deferred conversions scheduled from the upload pipeline.
@@ -107,33 +107,31 @@ class Plugin {
 	 * @return void
 	 */
 	public function init(): void {
-		// Check for minimum requirements.
-		if ( ! $this->check_requirements() ) {
-			return;
-		}
-
 		$this->instantiate_components();
 		$this->register_hooks();
 	}
 
 	/**
-	 * Verifies that the server meets the plugin's minimum requirements.
+	 * Renders WebP/AVIF capability notices lazily on the relevant admin screens.
 	 *
-	 * Displays an admin notice if requirements are not met.
+	 * Checking screen scope before querying capability transients avoids
+	 * non-autoloaded wp_options reads on front-end, REST, AJAX, cron, and
+	 * unrelated wp-admin requests.
 	 *
-	 * @return bool True if all requirements are satisfied.
+	 * @return void
 	 */
-	private function check_requirements(): bool {
-		if ( ! webpavop_server_supports_webp() ) {
-			add_action( 'admin_notices', [ $this, 'notice_no_webp_support' ] );
-			// Still load the admin UI so users can see the notice.
+	public function render_requirement_notices(): void {
+		if ( $this->is_admin_screen( [ 'plugins' ] ) && ! webpavop_server_supports_webp() ) {
+			$this->notice_no_webp_support();
 		}
 
-		if ( Settings::get( 'avif_enabled' ) && ! webpavop_server_supports_avif() ) {
-			add_action( 'admin_notices', [ $this, 'notice_no_avif_support' ] );
+		if (
+			$this->is_admin_screen( [ self::SETTINGS_SCREEN_ID, 'plugins' ] )
+			&& Settings::get( 'avif_enabled' )
+			&& ! webpavop_server_supports_avif()
+		) {
+			$this->notice_no_avif_support();
 		}
-
-		return true; // Plugin loads regardless; converter will gracefully fail if no library available.
 	}
 
 	/**
@@ -180,8 +178,11 @@ class Plugin {
 		$this->converter      = new Converter();
 		$this->bulk_processor = new Bulk_Processor( $this->converter );
 		$this->rewriter       = new Rewriter();
-		$this->admin          = new Admin\Admin();
-		$this->plugin_details = new Admin\Plugin_Details();
+
+		if ( is_admin() ) {
+			$this->admin          = new Admin\Admin();
+			$this->plugin_details = new Admin\Plugin_Details();
+		}
 	}
 
 	/**
@@ -195,8 +196,16 @@ class Plugin {
 		$this->settings->register_hooks();
 		$this->bulk_processor->register_hooks();
 		$this->rewriter->register_hooks();
-		$this->admin->register_hooks();
-		$this->plugin_details->register_hooks();
+
+		if ( is_admin() ) {
+			add_action( 'admin_notices', [ $this, 'render_requirement_notices' ] );
+			if ( null !== $this->admin ) {
+				$this->admin->register_hooks();
+			}
+			if ( null !== $this->plugin_details ) {
+				$this->plugin_details->register_hooks();
+			}
+		}
 
 		// Upload hook — schedule a deferred conversion for new images so the upload
 		// request returns quickly. Synchronous conversion (especially AVIF) of a
@@ -283,8 +292,7 @@ class Plugin {
 		}
 
 		if ( Bulk_Processor::is_lock_held() ) {
-			if ( function_exists( 'wp_next_scheduled' ) && function_exists( 'wp_schedule_single_event' )
-				&& ! wp_next_scheduled( self::CRON_HOOK, [ $attachment_id ] ) ) {
+			if ( ! wp_next_scheduled( self::CRON_HOOK, [ $attachment_id ] ) ) {
 				wp_schedule_single_event( time() + MINUTE_IN_SECONDS, self::CRON_HOOK, [ $attachment_id ] );
 			}
 			return;
@@ -294,6 +302,7 @@ class Plugin {
 		// wp_get_attachment_metadata() returns the full sizes map. Do not call
 		// this method before that filter completes.
 		$this->converter->convert( $attachment_id );
+		webpavop_invalidate_stats_cache();
 	}
 
 	/**
@@ -315,6 +324,7 @@ class Plugin {
 		}
 
 		$this->converter->delete_converted_files( $attachment_id );
+		webpavop_invalidate_stats_cache();
 	}
 
 	/**

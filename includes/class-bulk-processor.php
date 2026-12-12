@@ -117,7 +117,7 @@ class Bulk_Processor {
 					'status'  => 'stopped',
 					'message' => __( 'Bulk conversion stopped by user.', 'jbwebdev-image-format-converter' ),
 					'cursor'  => $this->get_cursor(),
-					'stats'   => webpavop_get_conversion_stats(),
+					'stats'   => $this->get_stats_payload(),
 				] );
 			}
 			delete_transient( self::STOP_TRANSIENT );
@@ -130,7 +130,7 @@ class Bulk_Processor {
 			wp_send_json_error(
 				[
 					'message' => __( 'Another bulk conversion session is already running.', 'jbwebdev-image-format-converter' ),
-					'stats'   => webpavop_get_conversion_stats(),
+					'stats'   => $this->get_stats_payload(),
 				],
 				409
 			);
@@ -156,7 +156,7 @@ class Bulk_Processor {
 			wp_send_json_success( [
 				'status'  => 'complete',
 				'message' => __( 'Bulk conversion complete.', 'jbwebdev-image-format-converter' ),
-				'stats'   => webpavop_get_conversion_stats(),
+				'stats'   => $this->get_stats_payload(),
 			] );
 		}
 
@@ -177,11 +177,33 @@ class Bulk_Processor {
 				'status'  => 'stopped',
 				'message' => __( 'Bulk conversion stopped by user.', 'jbwebdev-image-format-converter' ),
 				'cursor'  => $last_id,
-				'stats'   => webpavop_get_conversion_stats(),
+				'stats'   => $this->get_stats_payload(),
 			] );
 		}
 
 		$this->release_inflight();
+
+		// Re-check STOP right after releasing inflight: if handle_bulk_stop() ran
+		// between the check above and release_inflight(), it left RUNNING_TRANSIENT
+		// set while inflight was held. Clearing it here prevents reload resume.
+		// Earlier reads this request cached "no stop" in core's notoptions
+		// cache; drop it so this read reaches the database. With an external
+		// object cache, wp_cache_delete() would delete the shared entry too, so
+		// leave that cache alone.
+		if ( ! wp_using_ext_object_cache() ) {
+			wp_cache_delete( 'notoptions', 'options' );
+		}
+		if ( $this->is_stop_requested() ) {
+			$this->clear_stop();
+			webpavop_invalidate_stats_cache();
+			wp_send_json_success( [
+				'status'  => 'stopped',
+				'message' => __( 'Bulk conversion stopped by user.', 'jbwebdev-image-format-converter' ),
+				'cursor'  => $last_id,
+				'stats'   => $this->get_stats_payload(),
+			] );
+		}
+
 		webpavop_invalidate_stats_cache();
 		wp_send_json_success( [
 			'status'      => 'processing',
@@ -189,7 +211,7 @@ class Bulk_Processor {
 			'batch_size'  => $batch_size,
 			'processed'   => count( $batch_results ),
 			'results'     => $batch_results,
-			'stats'       => webpavop_get_conversion_stats(),
+			'stats'       => $this->get_stats_payload(),
 		] );
 	}
 
@@ -201,7 +223,7 @@ class Bulk_Processor {
 	public function handle_bulk_status(): void {
 		$this->authorize_ajax();
 
-		$stats   = webpavop_get_conversion_stats();
+		$stats   = $this->get_stats_payload();
 		$running = $this->is_running();
 		$cursor  = $this->get_cursor();
 
@@ -253,8 +275,23 @@ class Bulk_Processor {
 
 		wp_send_json_success( [
 			'message' => __( 'Bulk conversion state reset.', 'jbwebdev-image-format-converter' ),
-			'stats'   => webpavop_get_conversion_stats(),
+			'stats'   => $this->get_stats_payload(),
 		] );
+	}
+
+	/**
+	 * Builds the stats payload returned to the bulk UI, including AVIF counts
+	 * when AVIF is enabled so the "AVIF Generated" tile updates live per batch.
+	 *
+	 * @return array{total: int, converted: int, pending: int, size_saved: int, avif_converted?: int}
+	 */
+	private function get_stats_payload(): array {
+		$stats = webpavop_get_conversion_stats();
+		if ( Settings::get( 'avif_enabled' ) ) {
+			$avif_stats              = webpavop_get_avif_stats();
+			$stats['avif_converted'] = (int) $avif_stats['avif_converted'];
+		}
+		return $stats;
 	}
 
 	/**
@@ -284,6 +321,10 @@ class Bulk_Processor {
 	 * }> Per-attachment result summaries.
 	 */
 	public function process_batch( array $ids ): array {
+		if ( ! empty( $ids ) && function_exists( '_prime_post_caches' ) ) {
+			_prime_post_caches( $ids, false, true );
+		}
+
 		$results = [];
 
 		foreach ( $ids as $id ) {
@@ -362,7 +403,9 @@ class Bulk_Processor {
 		if ( self::is_inflight_held() ) {
 			return false;
 		}
-		delete_option( self::INFLIGHT_OPTION );
+		if ( null !== get_option( self::INFLIGHT_OPTION, null ) ) {
+			delete_option( self::INFLIGHT_OPTION );
+		}
 
 		return (bool) add_option( self::INFLIGHT_OPTION, time(), '', false );
 	}

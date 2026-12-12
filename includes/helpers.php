@@ -143,8 +143,8 @@ function webpavop_server_supports_avif(): bool {
  * @return string The expected AVIF file path.
  */
 function webpavop_get_avif_path( string $file_path ): string {
-	$pattern = '/\.(?:jpe?g|png|gif|bmp)(?!\.avif)$/i';
-	return preg_replace( $pattern, '.avif', $file_path, 1 );
+	$pattern = '/\.(?:jpe?g|png|gif|bmp)$/i';
+	return preg_replace( $pattern, '.avif', $file_path, 1 ) ?? $file_path;
 }
 
 /**
@@ -206,11 +206,10 @@ function webpavop_get_mime_setting_key( string $mime_type ): ?string {
  * @return string The expected WebP file path.
  */
 function webpavop_get_webp_path( string $file_path ): string {
-	// Supported image extensions that should be replaced.
-	// Uses a negative lookahead (?!\.webp) to avoid replacing extensions
-	// that are already .webp (e.g. /uploads/2024/image.jpg.webp).
-	$pattern = '/\.(?:jpe?g|png|gif|bmp)(?!\.webp)$/i';
-	return preg_replace( $pattern, '.webp', $file_path, 1 );
+	// Supported image extensions anchored at end-of-string so paths already
+	// ending in .webp (e.g. /uploads/2024/image.jpg.webp) are left untouched.
+	$pattern = '/\.(?:jpe?g|png|gif|bmp)$/i';
+	return preg_replace( $pattern, '.webp', $file_path, 1 ) ?? $file_path;
 }
 
 /**
@@ -293,7 +292,7 @@ function webpavop_webp_target_taken( string $dir, string $base, string $ignore )
  * @return string The absolute path where the backup should be stored.
  */
 function webpavop_get_backup_path( string $file_path, string $backup_folder ): string {
-	$upload_dir  = wp_upload_dir();
+	$upload_dir  = wp_upload_dir( null, false );
 	$upload_base = $upload_dir['basedir'];
 
 	// Build the backup dir mirroring the original directory structure.
@@ -358,7 +357,7 @@ function webpavop_ensure_dir( string $dir ): bool {
  * @return bool True if the path is within the uploads directory.
  */
 function webpavop_is_path_in_uploads( string $file_path ): bool {
-	$upload_dir  = wp_upload_dir();
+	$upload_dir  = wp_upload_dir( null, false );
 	$upload_base = realpath( $upload_dir['basedir'] );
 
 	if ( false === $upload_base ) {
@@ -391,7 +390,7 @@ function webpavop_is_path_in_uploads( string $file_path ): bool {
  * Results are cached in a short-lived transient to avoid repeated DB queries on
  * every admin page load. Call webpavop_invalidate_stats_cache() to force a fresh read.
  *
- * @return array{total: int, converted: int, pending: int}
+ * @return array{total: int, converted: int, pending: int, size_saved: int}
  */
 function webpavop_get_conversion_stats(): array {
 	$cached = get_transient( 'webpavop_stats_cache' );
@@ -478,8 +477,12 @@ function webpavop_get_conversion_stats(): array {
 	);
 
 	if ( ! empty( $missing_ids ) ) {
+		$missing_ids = array_map( 'intval', $missing_ids );
+		if ( function_exists( 'update_meta_cache' ) ) {
+			update_meta_cache( 'post', $missing_ids );
+		}
 		foreach ( $missing_ids as $id ) {
-			$total_saved += webpavop_get_attachment_size_saved( (int) $id );
+			$total_saved += webpavop_get_attachment_size_saved( $id );
 		}
 	}
 
@@ -507,17 +510,18 @@ function webpavop_get_conversion_stats(): array {
  * against the generated WebP (and AVIF) counterparts. The result is saved
  * to post meta so it only needs to be computed once.
  *
- * @param int $attachment_id The attachment ID.
+ * @param int                       $attachment_id The attachment ID.
+ * @param array<string, mixed>|null $metadata      Optional attachment metadata to avoid a duplicate lookup.
  * @return int Total bytes saved.
  */
-function webpavop_get_attachment_size_saved( int $attachment_id ): int {
+function webpavop_get_attachment_size_saved( int $attachment_id, ?array $metadata = null ): int {
 	// Check if already saved in meta.
 	$meta_val = get_post_meta( $attachment_id, '_webpavop_size_saved', true );
 	if ( '' !== $meta_val ) {
 		return (int) $meta_val;
 	}
 
-	$saved = 0;
+	$saved     = 0;
 	$file_path = get_attached_file( $attachment_id );
 	if ( ! $file_path || ! file_exists( $file_path ) ) {
 		// Nothing to measure. Cache the 0 for converted attachments, or the stats
@@ -528,21 +532,28 @@ function webpavop_get_attachment_size_saved( int $attachment_id ): int {
 		return 0;
 	}
 
-	// Bytes saved by one variant, or 0 when it's missing or not smaller.
-	$calc_diff = static function ( string $orig_path, string $new_path ): int {
-		if ( file_exists( $orig_path ) && file_exists( $new_path ) ) {
-			return max( 0, (int) filesize( $orig_path ) - (int) filesize( $new_path ) );
-		}
-		return 0;
-	};
+	$meta = is_array( $metadata ) ? $metadata : wp_get_attachment_metadata( $attachment_id );
 
 	// A visitor is served the AVIF or the WebP, never both, so each file
-	// contributes only its best variant's savings.
-	foreach ( webpavop_get_attachment_file_paths( $file_path, wp_get_attachment_metadata( $attachment_id ) ) as $path ) {
-		$saved += max(
-			$calc_diff( $path, webpavop_get_webp_path( $path ) ),
-			$calc_diff( $path, webpavop_get_avif_path( $path ) )
-		);
+	// contributes only its best variant's savings. Stat each original path once.
+	foreach ( webpavop_get_attachment_file_paths( $file_path, $meta ) as $path ) {
+		if ( ! file_exists( $path ) ) {
+			continue;
+		}
+		$orig_size = (int) filesize( $path );
+		$best      = 0;
+
+		$webp_path = webpavop_get_webp_path( $path );
+		if ( file_exists( $webp_path ) ) {
+			$best = max( $best, $orig_size - (int) filesize( $webp_path ) );
+		}
+
+		$avif_path = webpavop_get_avif_path( $path );
+		if ( file_exists( $avif_path ) ) {
+			$best = max( $best, $orig_size - (int) filesize( $avif_path ) );
+		}
+
+		$saved += $best;
 	}
 
 	// Cache the result in meta if the attachment is marked as converted.

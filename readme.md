@@ -1,8 +1,8 @@
 # JBWEBDEV Image Format Converter
 
-**Version:** 1.0.13
+**Version:** 1.0.14
 **Requires at least:** WordPress 6.9 / PHP 8.0
-**Tested up to:** WordPress 7.1
+**Tested up to:** WordPress 7.2
 **License:** [GPL-2.0-or-later](https://www.gnu.org/licenses/gpl-2.0.html)
 
 ---
@@ -172,6 +172,22 @@ Yes — when `mod_headers` is available, the `Vary: Accept` header is set so CDN
 ## Changelog
 
 All notable changes are documented below. Versions follow [Semantic Versioning](https://semver.org/).
+
+---
+
+### 1.0.14 — 2026-12-12
+
+#### Changed & Optimized
+- **Front-End Bootstrap:** Gated admin-only classes and requirement notices behind `is_admin()`, eliminating uncached capability transient queries on public requests.
+- **HTML Rewriting:** Switched to `wp_upload_dir( null, false )`, cached directory containment per folder before `file_exists()`, gated unused regex passes, and added `filemtime`-keyed object caching for `srcset` directory variant indexes.
+- **Converter & Bulk Pipeline:** Added per-attachment directory/MIME/GIF caching with single-image `\GdImage` reuse across WebP and AVIF, primed post/meta caches in bulk batches and stats backfills, deduplicated original `filesize()` calls, and optimized `Settings::get()`.
+- **Dead-Code Cleanup:** Removed unused constants, dead CSS/JS classes, shadowed i18n keys, and redundant pre-WP-6.9 compatibility guards.
+
+#### Fixed
+- **Imagick PHP 8.x Compatibility:** Removed deprecated `Imagick::flattenImages()` and preserved static GIF alpha transparency in the Imagick fallback.
+- **Upgrade Migration Safety:** Prevented deactivate → upgrade → reactivate from stamping `webpavop_db_version` before `admin_init` migrations run.
+- **Bulk Stop / Reset Races & Live AVIF Counter:** Added `runId` stale-callback guards and post-release stop checks, disabled Reset while in-flight, and updated the "AVIF Generated" stat tile live during bulk runs.
+- **Uninstall & Hardening:** Eliminated duplicate blog #1 cleanup on multisite, hardened `.htaccess` writability checks, guarded the backup root directory with `index.php`, and added clipboard `.catch()` fallback.
 
 ---
 
@@ -373,6 +389,9 @@ All notable changes are documented below. Versions follow [Semantic Versioning](
 ---
 
 ## Upgrade Notice
+
+### 1.0.14
+Faster front-end HTML rewriting and zero front-end capability queries, PHP 8.x Imagick fix, live AVIF bulk counter, and Stop/Reset race-condition fixes.
 
 ### 1.0.13
 Requires WordPress 6.9. HTML rewriting now uses WordPress's output buffer and sends Vary: Accept. Fewer admin notices.

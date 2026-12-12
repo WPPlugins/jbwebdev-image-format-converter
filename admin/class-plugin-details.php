@@ -228,7 +228,7 @@ class Plugin_Details {
 		$current  = null;
 		$in_intro = true;
 
-		foreach ( preg_split( '/\R/', $readme ) as $line ) {
+		foreach ( preg_split( '/\R/', $readme ) ?: [] as $line ) {
 			if ( preg_match( '/^==\s*(.+?)\s*==\s*$/', $line, $m ) && ! str_starts_with( $line, '===' ) ) {
 				$in_intro = false;
 				$title    = strtolower( $m[1] );
@@ -327,7 +327,7 @@ class Plugin_Details {
 		$html = '';
 
 		// Odd parts are `code` spans: their contents stay literal (no bold or links).
-		foreach ( preg_split( '/`([^`]+)`/', esc_html( $text ), -1, PREG_SPLIT_DELIM_CAPTURE ) as $i => $part ) {
+		foreach ( preg_split( '/`([^`]+)`/', esc_html( $text ), -1, PREG_SPLIT_DELIM_CAPTURE ) ?: [] as $i => $part ) {
 			if ( 1 === $i % 2 ) {
 				$html .= '<code>' . $part . '</code>';
 				continue;

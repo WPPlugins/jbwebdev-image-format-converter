@@ -36,7 +36,7 @@ if (
 		: esc_html__( 'Could not write to .htaccess. Please add the rules manually.', 'jbwebdev-image-format-converter' );
 
 	$webpavop_htaccess_notice = sprintf(
-		'<div class="notice %s is-dismissible webpavop-notice webpavop-notice--inline"><p>%s</p></div>',
+		'<div class="notice %s is-dismissible webpavop-notice"><p>%s</p></div>',
 		esc_attr( $webpavop_class ),
 		$webpavop_msg
 	);
@@ -53,7 +53,7 @@ $webpavop_size_saved      = isset( $webpavop_stats['size_saved'] ) ? (int) $webp
 // so an outstanding AVIF backfill keeps it below 100%; floored so it only reads
 // 100% once pending is 0. Mirrors computeProgressPct() in admin.js.
 $webpavop_progress_pct    = $webpavop_total > 0 ? (int) floor( ( max( 0, $webpavop_total - $webpavop_pending ) / $webpavop_total ) * 100 ) : 0;
-$webpavop_avif_enabled    = (bool) \JB_Webdev_Image_Format_Converter\Settings::get( 'avif_enabled' );
+$webpavop_avif_enabled    = (bool) Settings::get( 'avif_enabled' );
 $webpavop_avif_stats      = $webpavop_avif_enabled ? \JB_Webdev_Image_Format_Converter\webpavop_get_avif_stats() : null;
 $webpavop_avif_converted  = $webpavop_avif_stats ? (int) $webpavop_avif_stats['avif_converted'] : 0;
 // Bulk controls render while work is pending OR a run still holds its heartbeat,
@@ -193,7 +193,7 @@ if ( $webpavop_avif_enabled && ! $webpavop_avif_support ) {
 
 			<?php if ( $webpavop_show_bulk ) : ?>
 				<div class="webpavop-bulk-actions">
-					<button type="button" id="webpavop-start-bulk" class="button button-primary webpavop-btn webpavop-btn--start"
+					<button type="button" id="webpavop-start-bulk" class="button button-primary webpavop-btn"
 						<?php disabled( ! $webpavop_webp_support ); ?>>
 						<span class="dashicons dashicons-controls-play" aria-hidden="true"></span>
 						<?php esc_html_e( 'Start Bulk Conversion', 'jbwebdev-image-format-converter' ); ?>
@@ -223,8 +223,15 @@ if ( $webpavop_avif_enabled && ! $webpavop_avif_support ) {
 				<p class="webpavop-hint" id="webpavop-bulk-hint"<?php echo $webpavop_pending > 0 ? '' : ' hidden'; ?>>
 					<?php
 					printf(
-						/* translators: 1: pending image count, 2: batch size */
-						esc_html__( 'Convert %1$s remaining image(s) in batches of %2$s.', 'jbwebdev-image-format-converter' ),
+						esc_html(
+							/* translators: 1: pending image count, 2: batch size */
+							_n(
+								'Convert %1$s remaining image in batches of %2$s.',
+								'Convert %1$s remaining images in batches of %2$s.',
+								$webpavop_pending,
+								'jbwebdev-image-format-converter'
+							)
+						),
 						'<strong id="webpavop-bulk-pending">' . esc_html( number_format_i18n( $webpavop_pending ) ) . '</strong>',
 						'<strong>' . esc_html( number_format_i18n( (int) Settings::get( 'batch_size' ) ) ) . '</strong>'
 					);
@@ -304,13 +311,13 @@ if ( $webpavop_avif_enabled && ! $webpavop_avif_support ) {
 			 RIGHT: Server rules
 			 ============================================================ -->
 		<aside class="webpavop-sidebar">
-			<section class="webpavop-card webpavop-card--config" aria-labelledby="webpavop-config-title">
+			<section class="webpavop-card" aria-labelledby="webpavop-config-title">
 				<h2 class="webpavop-card__title" id="webpavop-config-title"><?php esc_html_e( 'Server Configuration', 'jbwebdev-image-format-converter' ); ?></h2>
 				<p class="webpavop-card__description">
 					<?php esc_html_e( 'Optional. Serve WebP straight from the web server, with no PHP overhead.', 'jbwebdev-image-format-converter' ); ?>
 				</p>
 
-				<div class="webpavop-tabs" id="webpavop-config-tabs">
+				<div id="webpavop-config-tabs">
 					<div class="webpavop-tabs__nav" role="tablist" aria-label="<?php esc_attr_e( 'Server type', 'jbwebdev-image-format-converter' ); ?>">
 						<button type="button" class="webpavop-tab webpavop-tab--active" role="tab" id="webpavop-tab-apache"
 							aria-controls="webpavop-panel-apache" aria-selected="true">
@@ -322,7 +329,7 @@ if ( $webpavop_avif_enabled && ! $webpavop_avif_support ) {
 						</button>
 					</div>
 
-					<div class="webpavop-tab-panel webpavop-tab-panel--active" id="webpavop-panel-apache" role="tabpanel"
+					<div class="webpavop-tab-panel" id="webpavop-panel-apache" role="tabpanel"
 						aria-labelledby="webpavop-tab-apache">
 						<pre class="webpavop-code" tabindex="0"
 							id="webpavop-htaccess-snippet"><?php echo esc_html( Rewriter::get_htaccess_snippet() ); ?></pre>

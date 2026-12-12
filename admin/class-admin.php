@@ -12,8 +12,6 @@ declare(strict_types=1);
 
 namespace JB_Webdev_Image_Format_Converter\Admin;
 
-use JB_Webdev_Image_Format_Converter\Settings;
-
 // Prevent direct file access.
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
@@ -95,13 +93,11 @@ class Admin {
 
 		// Pass PHP config to the JS script using wp_add_inline_script (never echo inline JS).
 		$config = [
-			'ajaxUrl'   => admin_url( 'admin-ajax.php' ),
-			'nonce'     => wp_create_nonce( 'webpavop_bulk_nonce' ),
-			'batchSize' => (int) Settings::get( 'batch_size' ),
-			'i18n'      => [
+			'ajaxUrl' => admin_url( 'admin-ajax.php' ),
+			'nonce'   => wp_create_nonce( 'webpavop_bulk_nonce' ),
+			'i18n'    => [
 				'starting'      => __( 'Starting bulk conversion…', 'jbwebdev-image-format-converter' ),
 				'processing'    => __( 'Processing batch…', 'jbwebdev-image-format-converter' ),
-				'resumed'       => __( 'Resumed bulk conversion after page reload.', 'jbwebdev-image-format-converter' ),
 				/* translators: %s: Time the bulk conversion was resumed at, substituted client-side in admin.js. */
 				'resumedAt'     => __( 'Resumed bulk conversion after page reload at %s.', 'jbwebdev-image-format-converter' ),
 				'complete'      => __( 'Bulk conversion complete!', 'jbwebdev-image-format-converter' ),

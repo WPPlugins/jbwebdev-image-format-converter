@@ -67,29 +67,36 @@ class Settings {
 	const SECTION_AVIF = 'webpavop_section_avif';
 
 	/**
+	 * Default values for all plugin settings.
+	 *
+	 * @var array<string, mixed>
+	 */
+	private const DEFAULTS = [
+		'quality'            => 82,
+		'keep_originals'     => true,
+		'auto_convert'       => true,
+		'backup_folder'      => 'webp-originals',
+		'rewrite_enabled'    => true,
+		'convert_jpeg'       => true,
+		'convert_png'        => true,
+		'convert_gif'        => true,
+		'convert_bmp'        => true,
+		'lossless_png'       => false,
+		'skip_if_larger'     => true,
+		'cleanup_on_delete'  => true,
+		'cdn_url'            => '',
+		'batch_size'         => 10,
+		'avif_enabled'       => false,
+		'avif_quality'       => 60,
+	];
+
+	/**
 	 * Returns the default values for all plugin settings.
 	 *
 	 * @return array<string, mixed> Associative array of setting key => default value.
 	 */
 	public static function defaults(): array {
-		return [
-			'quality'            => 82,
-			'keep_originals'     => true,
-			'auto_convert'       => true,
-			'backup_folder'      => 'webp-originals',
-			'rewrite_enabled'    => true,
-			'convert_jpeg'       => true,
-			'convert_png'        => true,
-			'convert_gif'        => true,
-			'convert_bmp'        => true,
-			'lossless_png'       => false,
-			'skip_if_larger'     => true,
-			'cleanup_on_delete'  => true,
-			'cdn_url'            => '',
-			'batch_size'         => 10,
-			'avif_enabled'       => false,
-			'avif_quality'       => 60,
-		];
+		return self::DEFAULTS;
 	}
 
 	/**
@@ -101,10 +108,13 @@ class Settings {
 	 * @return mixed The setting value.
 	 */
 	public static function get( string $key ): mixed {
-		$all      = self::get_all();
-		$defaults = self::defaults();
+		$stored = get_option( self::OPTION_KEY, [] );
 
-		return $all[ $key ] ?? $defaults[ $key ] ?? null;
+		if ( is_array( $stored ) && array_key_exists( $key, $stored ) ) {
+			return $stored[ $key ];
+		}
+
+		return self::DEFAULTS[ $key ] ?? null;
 	}
 
 	/**
@@ -119,7 +129,7 @@ class Settings {
 			$stored = [];
 		}
 
-		return array_merge( self::defaults(), $stored );
+		return array_merge( self::DEFAULTS, $stored );
 	}
 
 	/**
@@ -130,7 +140,9 @@ class Settings {
 	 * @return void
 	 */
 	public function register_hooks(): void {
-		add_action( 'admin_init', [ $this, 'register_settings' ] );
+		if ( is_admin() ) {
+			add_action( 'admin_init', [ $this, 'register_settings' ] );
+		}
 		// Pending counts depend on settings (e.g. AVIF backfill); don't serve stale cache after a save.
 		add_action( 'update_option_' . self::OPTION_KEY, __NAMESPACE__ . '\\webpavop_invalidate_stats_cache' );
 		// A site's first save goes through add_option() instead.

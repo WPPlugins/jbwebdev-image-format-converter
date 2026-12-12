@@ -47,6 +47,48 @@ class Rewriter {
 	private const SRCSET_ATTR_PATTERN = '/(\bsrcset\s*=\s*)(?:(")([^"]*)"|(\')([^\']*)\')/is';
 
 	/**
+	 * Markup filters used when another plugin disables core's template
+	 * enhancement output buffer. `render_block` is deliberately absent: it fires
+	 * before `wp_filter_content_tags()`, and core only adds srcset/width/height
+	 * when the img src still matches the attachment's original file names.
+	 * `wp_content_img_tag` fires per image after core has done that work.
+	 *
+	 * @var string[]
+	 */
+	private const FALLBACK_FILTERS = [
+		'the_content',
+		'wp_content_img_tag',
+		'wp_get_attachment_image',
+		'post_thumbnail_html',
+		'widget_text_content',
+		'elementor/frontend/the_content',
+	];
+
+	/**
+	 * Resolved replacement paths, kept for the whole request so fragment-mode
+	 * calls share work. Keyed by "{upload_base}|{avif}{webp}", then source path.
+	 *
+	 * @var array<string, array<string, string|null>>
+	 */
+	private array $lookup_cache = [];
+
+	/**
+	 * Directory containment results, keyed by upload base, then directory.
+	 *
+	 * @var array<string, array<string, bool>>
+	 */
+	private array $dir_allowed_cache = [];
+
+	/**
+	 * Sized `-WxH` variants of every image in a directory, keyed by upload base,
+	 * then directory, then lowercased `basename.ext`. Each directory is scanned
+	 * at most once per request, however many fragments reference it.
+	 *
+	 * @var array<string, array<string, array<string, list<array{name: string, width: int}>>>>
+	 */
+	private array $dir_variants_cache = [];
+
+	/**
 	 * Registers front-end hooks to advertise Vary: Accept and rewrite page HTML.
 	 *
 	 * Only hooks if the rewrite feature is enabled in settings.
@@ -79,7 +121,7 @@ class Rewriter {
 			return false;
 		}
 
-		// Core WP sitemaps (since 5.5) render XML on template_redirect.
+		// Core WP sitemaps helper (added in WP 7.1) — guard for WP 6.9–7.0 compatibility.
 		if ( function_exists( 'is_sitemap' ) && is_sitemap() ) {
 			return false;
 		}
@@ -166,6 +208,54 @@ class Rewriter {
 			'wp_template_enhancement_output_buffer',
 			fn( string $html ): string => $this->rewrite_html( $html, $accepts_avif, $accepts_webp )
 		);
+
+		// Priority 999 runs just before core starts the buffer (priority 1000), so
+		// every plugin's wp_should_output_buffer_template_for_enhancement filter
+		// is already in place and we see the same answer core does.
+		add_action(
+			'wp_before_include_template',
+			fn() => $this->maybe_register_fallback_filters( $accepts_avif, $accepts_webp ),
+			999
+		);
+	}
+
+	/**
+	 * Falls back to per-fragment markup filters when the core output buffer is off.
+	 *
+	 * Some plugins (Elementor 4.x on WP 6.9+) return false from
+	 * `wp_should_output_buffer_template_for_enhancement`, so
+	 * `wp_template_enhancement_output_buffer` never fires. We respect that choice
+	 * (no override, no plugin-owned output buffer) and rewrite image markup
+	 * through WordPress's own content and image filters instead.
+	 *
+	 * @param bool $accepts_avif Whether the browser accepts AVIF.
+	 * @param bool $accepts_webp Whether the browser accepts WebP.
+	 * @return void
+	 */
+	public function maybe_register_fallback_filters( bool $accepts_avif, bool $accepts_webp ): void {
+		if ( ! function_exists( 'wp_should_output_buffer_template_for_enhancement' ) || wp_should_output_buffer_template_for_enhancement() ) {
+			return;
+		}
+
+		foreach ( self::FALLBACK_FILTERS as $hook ) {
+			add_filter(
+				$hook,
+				fn( mixed $html ): mixed => $this->rewrite_fragment( $html, $accepts_avif, $accepts_webp ),
+				999
+			);
+		}
+	}
+
+	/**
+	 * Rewrites one markup fragment; passes non-strings from misbehaving filters through.
+	 *
+	 * @param mixed $html         Filter value (normally an HTML string).
+	 * @param bool  $accepts_avif Whether the browser accepts AVIF.
+	 * @param bool  $accepts_webp Whether the browser accepts WebP.
+	 * @return mixed Rewritten HTML, or the original value when not a string.
+	 */
+	private function rewrite_fragment( mixed $html, bool $accepts_avif, bool $accepts_webp ): mixed {
+		return is_string( $html ) ? $this->rewrite_html( $html, $accepts_avif, $accepts_webp ) : $html;
 	}
 
 	/**
@@ -184,19 +274,24 @@ class Rewriter {
 			return $html;
 		}
 
+		// Cheap bail for fragments with nothing to rewrite (fallback mode calls this
+		// once per content/image fragment). 'url' rather than 'url(' because Pass 2
+		// also matches `url (`; 'src' covers srcset.
+		if ( false === stripos( $html, 'src' ) && false === stripos( $html, 'url' ) ) {
+			return $html;
+		}
+
 		// Bail when an upstream component has declared a non-HTML response (CSV
 		// exports, PDF generators, image proxies). If a downstream plugin sets the
 		// Content-Type after this callback fires, the guard cannot catch it —
 		// acceptable tradeoff for keeping the regex out of binary payloads.
-		if ( function_exists( 'headers_list' ) ) {
-			foreach ( headers_list() as $header ) {
-				if ( 0 === stripos( $header, 'Content-Type:' ) ) {
-					$value = trim( substr( $header, strlen( 'Content-Type:' ) ) );
-					if ( '' !== $value && 0 !== stripos( $value, 'text/html' ) ) {
-						return $html;
-					}
-					break;
+		foreach ( headers_list() as $header ) {
+			if ( 0 === stripos( $header, 'Content-Type:' ) ) {
+				$value = trim( substr( $header, strlen( 'Content-Type:' ) ) );
+				if ( '' !== $value && 0 !== stripos( $value, 'text/html' ) ) {
+					return $html;
 				}
+				break;
 			}
 		}
 
@@ -204,9 +299,10 @@ class Rewriter {
 			return $html;
 		}
 
-		$upload_dir  = wp_upload_dir();
+		$upload_dir  = wp_upload_dir( null, false );
 		$upload_url  = untrailingslashit( $upload_dir['baseurl'] );
 		$upload_base = $upload_dir['basedir'];
+		$real_base   = realpath( $upload_base );
 
 		// A configured CDN/offload base URL is treated as an alias for the uploads
 		// URL: we assume it mirrors the uploads tree 1:1, so the same relative path
@@ -222,32 +318,20 @@ class Rewriter {
 		// href is left alone so <a href> download/canonical links stay original.
 		$pattern = '/(\bsrc)\s*=\s*["\']([^"\']+)["\']|url\s*\(\s*["\']?([^"\')\s]+)["\']?\s*\)/i';
 
-		// Per-pass lookup cache — pages typically reference the same image at 4–6
-		// srcset widths and reuse logos/thumbnails dozens of times. Caching the
-		// resolved replacement path collapses N stat calls to 1 per unique source.
-		$lookup       = [];
-		$dir_variants = [];
+		// Per-request lookup caches — pages typically reference the same image at 4–6
+		// srcset widths and reuse logos/thumbnails dozens of times, and fragment mode
+		// calls this method once per content/image fragment. Caching directory
+		// containment and resolved replacement paths on the instance collapses N
+		// stat / realpath syscalls to 1 per unique directory and source path.
+		$lookup_key = $upload_base . '|' . (int) $accepts_avif . (int) $accepts_webp;
+		$this->lookup_cache[ $lookup_key ]       ??= [];
+		$this->dir_allowed_cache[ $upload_base ]  ??= [];
+		$this->dir_variants_cache[ $upload_base ] ??= [];
+		$lookup       = &$this->lookup_cache[ $lookup_key ];
+		$dir_allowed  = &$this->dir_allowed_cache[ $upload_base ];
+		$dir_variants = &$this->dir_variants_cache[ $upload_base ];
 
-		// Pre-collect the full-size srcset (dir => [ lower_key => true ]) targets
-		// present on this page so each referenced uploads directory is scanned at
-		// most once via opendir()/readdir() and only variants for images on this
-		// page are retained in memory.
-		$wanted_by_dir = [];
-		if ( false !== stripos( $html, 'srcset' ) && preg_match_all( self::SRCSET_ATTR_PATTERN, $html, $srcset_matches, PREG_SET_ORDER ) ) {
-			foreach ( $srcset_matches as $sm ) {
-				$srcset_val = '' !== $sm[2] ? $sm[3] : ( $sm[5] ?? '' );
-				foreach ( self::split_srcset( $srcset_val ) as $candidate ) {
-					if ( '' === $candidate['url'] || '' === $candidate['descriptor'] || ! preg_match( '/\b\d+w\b/', $candidate['descriptor'] ) ) {
-						continue;
-					}
-					$target = self::parse_fullsize_upload_target( $candidate['url'], $url_bases );
-					if ( null !== $target ) {
-						$abs_dir                                     = '' === $target['dir_prefix'] ? $upload_base : $upload_base . $target['dir_prefix'];
-						$wanted_by_dir[ $abs_dir ][ $target['key'] ] = true;
-					}
-				}
-			}
-		}
+		$has_srcset = false !== stripos( $html, 'srcset' );
 
 		// Some page builders (e.g. Spectra/UAGB) emit srcset candidates that point
 		// at the full-size file but pair them with a small width descriptor like
@@ -255,7 +339,7 @@ class Rewriter {
 		// slot, killing Lighthouse. When the URL has no -WxH suffix and a `w`
 		// descriptor is present, swap to the closest sized sibling on disk before
 		// the AVIF/WebP resolver runs.
-		$find_better_variant = function ( string $url, int $target_width ) use ( $url_bases, $upload_base, $wanted_by_dir, &$dir_variants ): ?string {
+		$find_better_variant = function ( string $url, int $target_width ) use ( $url_bases, $upload_base, $real_base, &$dir_variants ): ?string {
 			$target = self::parse_fullsize_upload_target( $url, $url_bases );
 			if ( null === $target ) {
 				return null;
@@ -263,7 +347,7 @@ class Rewriter {
 
 			$abs_dir = '' === $target['dir_prefix'] ? $upload_base : $upload_base . $target['dir_prefix'];
 			if ( ! array_key_exists( $abs_dir, $dir_variants ) ) {
-				$dir_variants[ $abs_dir ] = self::index_directory_variants( $abs_dir, $upload_base, $wanted_by_dir[ $abs_dir ] ?? [] );
+				$dir_variants[ $abs_dir ] = self::index_directory_variants( $abs_dir, $real_base );
 			}
 
 			$variants = $dir_variants[ $abs_dir ][ $target['key'] ] ?? [];
@@ -306,7 +390,7 @@ class Rewriter {
 			return $target['base'] . $target['dir_prefix'] . '/' . $chosen['name'];
 		};
 
-		$resolver = function ( string $url ) use ( $url_bases, $upload_base, $accepts_avif, $accepts_webp, &$lookup ): ?string {
+		$resolver = function ( string $url ) use ( $url_bases, $upload_base, $real_base, $accepts_avif, $accepts_webp, &$lookup, &$dir_allowed ): ?string {
 			$match = self::match_upload_url( $url, $url_bases );
 			if ( null === $match ) {
 				return null;
@@ -321,19 +405,32 @@ class Rewriter {
 
 			if ( ! array_key_exists( $path_clean, $lookup ) ) {
 				$source_path  = $upload_base . $path_clean;
+				$dir          = dirname( $source_path );
 				$resolved_ext = null;
 
-				if ( $accepts_avif ) {
-					$avif_path = webpavop_get_avif_path( $source_path );
-					if ( file_exists( $avif_path ) && webpavop_is_path_in_uploads( $avif_path ) ) {
-						$resolved_ext = webpavop_get_avif_path( $path_clean );
+				if ( ! array_key_exists( $dir, $dir_allowed ) ) {
+					if ( false === $real_base ) {
+						$dir_allowed[ $dir ] = false;
+					} else {
+						$real_dir            = realpath( $dir );
+						$dir_allowed[ $dir ] = false !== $real_dir
+							&& ( $real_dir === $real_base || str_starts_with( $real_dir, $real_base . DIRECTORY_SEPARATOR ) );
 					}
 				}
 
-				if ( null === $resolved_ext && $accepts_webp ) {
-					$webp_path = webpavop_get_webp_path( $source_path );
-					if ( file_exists( $webp_path ) && webpavop_is_path_in_uploads( $webp_path ) ) {
-						$resolved_ext = webpavop_get_webp_path( $path_clean );
+				if ( $dir_allowed[ $dir ] ) {
+					if ( $accepts_avif ) {
+						$avif_path = webpavop_get_avif_path( $source_path );
+						if ( file_exists( $avif_path ) ) {
+							$resolved_ext = webpavop_get_avif_path( $path_clean );
+						}
+					}
+
+					if ( null === $resolved_ext && $accepts_webp ) {
+						$webp_path = webpavop_get_webp_path( $source_path );
+						if ( file_exists( $webp_path ) ) {
+							$resolved_ext = webpavop_get_webp_path( $path_clean );
+						}
 					}
 				}
 
@@ -352,153 +449,159 @@ class Rewriter {
 		// WordPress emits multiple comma-separated URLs in a single attribute;
 		// each one needs its own resolver pass, and the width/density descriptor
 		// (e.g. " 1024w", " 2x") must be preserved.
-		$html = preg_replace_callback(
-			self::SRCSET_ATTR_PATTERN,
-			function ( array $m ) use ( $resolver, $find_better_variant ): string {
-				$attr_prefix = $m[1];
-				$quote       = '' !== $m[2] ? $m[2] : ( $m[4] ?? '"' );
-				$value       = '' !== $m[2] ? $m[3] : ( $m[5] ?? '' );
+		if ( $has_srcset ) {
+			$html = preg_replace_callback(
+				self::SRCSET_ATTR_PATTERN,
+				function ( array $m ) use ( $resolver, $find_better_variant ): string {
+					$attr_prefix = $m[1];
+					$quote       = '' !== $m[2] ? $m[2] : ( $m[4] ?? '"' );
+					$value       = '' !== $m[2] ? $m[3] : ( $m[5] ?? '' );
 
-				$candidates = self::split_srcset( $value );
-				foreach ( $candidates as $i => $candidate ) {
-					$url  = $candidate['url'];
-					$rest = $candidate['descriptor'];
-					if ( '' === $url ) {
-						$candidates[ $i ] = null;
-						continue;
-					}
-
-					// If the descriptor is a width and the URL points at the full
-					// file, try to swap to the closest sized variant on disk.
-					if ( '' !== $rest && preg_match( '/\b(\d+)w\b/', $rest, $dm ) ) {
-						$better = $find_better_variant( $url, (int) $dm[1] );
-						if ( '' === $better ) {
-							// Drop sentinel: full file is marginally larger than the
-							// biggest sibling — remove this candidate from srcset.
+					$candidates = self::split_srcset( $value );
+					foreach ( $candidates as $i => $candidate ) {
+						$url  = $candidate['url'];
+						$rest = $candidate['descriptor'];
+						if ( '' === $url ) {
 							$candidates[ $i ] = null;
 							continue;
 						}
-						if ( null !== $better ) {
-							$url = $better;
+
+						// If the descriptor is a width and the URL points at the full
+						// file, try to swap to the closest sized variant on disk.
+						if ( '' !== $rest && preg_match( '/\b(\d+)w\b/', $rest, $dm ) ) {
+							$better = $find_better_variant( $url, (int) $dm[1] );
+							if ( '' === $better ) {
+								// Drop sentinel: full file is marginally larger than the
+								// biggest sibling — remove this candidate from srcset.
+								$candidates[ $i ] = null;
+								continue;
+							}
+							if ( null !== $better ) {
+								$url = $better;
+							}
 						}
+
+						$new_url = $resolver( $url );
+						// Resolve to the best available URL (AVIF/WebP > original).
+						$final_url = $new_url ?? $url;
+
+						// If there is still no descriptor (e.g. Spectra emits
+						// "thumb-1024x576.jpg ," with no "w"), derive one from the
+						// -WxH suffix in the filename so the srcset is spec-valid.
+						// An invalid/missing descriptor causes browsers to treat the
+						// whole srcset as broken and fall back to src, which Lighthouse
+						// penalises as an oversized image.
+						if ( '' === trim( $rest ) && preg_match( '/-(\d+)x\d+\./', $final_url, $wm ) ) {
+							$rest = ' ' . $wm[1] . 'w';
+						}
+
+						$candidates[ $i ] = $final_url . $rest;
 					}
 
-					$new_url = $resolver( $url );
-					// Resolve to the best available URL (AVIF/WebP > original).
-					$final_url = $new_url ?? $url;
+					// Remove any candidates that were marked for dropping (set to null).
+					$candidates = array_values( array_filter( $candidates, static fn ( $c ) => null !== $c ) );
 
-					// If there is still no descriptor (e.g. Spectra emits
-					// "thumb-1024x576.jpg ," with no "w"), derive one from the
-					// -WxH suffix in the filename so the srcset is spec-valid.
-					// An invalid/missing descriptor causes browsers to treat the
-					// whole srcset as broken and fall back to src, which Lighthouse
-					// penalises as an oversized image.
-					if ( '' === trim( $rest ) && preg_match( '/-(\d+)x\d+\./', $final_url, $wm ) ) {
-						$rest = ' ' . $wm[1] . 'w';
-					}
+					return $attr_prefix . $quote . implode( ', ', $candidates ) . $quote;
+				},
+				$html
+			) ?? $html;
 
-					$candidates[ $i ] = $final_url . $rest;
-				}
+			// After rewriting <source srcset>, keep the sibling type= MIME in sync.
+			if ( false !== stripos( $html, '<source' ) ) {
+				$html = preg_replace_callback(
+					'/<source\b([^>]*)>/i',
+					static function ( array $m ): string {
+						$tag = $m[0];
+						if ( ! preg_match( '/\bsrcset\s*=\s*(["\'])(.*?)\1/is', $tag, $sm ) ) {
+							return $tag;
+						}
+						$srcset = $sm[2];
+						$mime   = null;
+						if ( preg_match( '/\.avif(?:[?#\s]|$)/i', $srcset ) ) {
+							$mime = 'image/avif';
+						} elseif ( preg_match( '/\.webp(?:[?#\s]|$)/i', $srcset ) ) {
+							$mime = 'image/webp';
+						}
+						if ( null === $mime ) {
+							return $tag;
+						}
+						if ( preg_match( '/\btype\s*=\s*(["\'])[^"\']*\1/i', $tag ) ) {
+							return preg_replace( '/\btype\s*=\s*(["\'])[^"\']*\1/i', 'type=$1' . $mime . '$1', $tag, 1 ) ?? $tag;
+						}
+						return preg_replace( '/<source\b/i', '<source type="' . $mime . '"', $tag, 1 ) ?? $tag;
+					},
+					$html
+				) ?? $html;
+			}
 
-				// Remove any candidates that were marked for dropping (set to null).
-				$candidates = array_values( array_filter( $candidates, static fn ( $c ) => null !== $c ) );
+			// Pass 1.5: cap img srcset width candidates to the image's declared
+			// width attribute. This keeps responsive sets from advertising larger
+			// resources than the slot's nominal CSS width, which avoids Lighthouse
+			// oversized-image warnings on default WP image blocks.
+			if ( false !== stripos( $html, '<img' ) ) {
+				$html = preg_replace_callback(
+					'/<img\b[^>]*>/i',
+					static function ( array $m ): string {
+						$tag = $m[0];
 
-				return $attr_prefix . $quote . implode( ', ', $candidates ) . $quote;
-			},
-			$html
-		) ?? $html;
+						if ( ! preg_match( '/\bwidth\s*=\s*["\']?(\d+)/i', $tag, $wm ) ) {
+							return $tag;
+						}
+						$max_width = (int) $wm[1];
+						if ( $max_width <= 0 ) {
+							return $tag;
+						}
 
-		// After rewriting <source srcset>, keep the sibling type= MIME in sync.
-		$html = preg_replace_callback(
-			'/<source\b([^>]*)>/i',
-			static function ( array $m ): string {
-				$tag = $m[0];
-				if ( ! preg_match( '/\bsrcset\s*=\s*(["\'])(.*?)\1/is', $tag, $sm ) ) {
-					return $tag;
-				}
-				$srcset = $sm[2];
-				$mime   = null;
-				if ( preg_match( '/\.avif(?:[?#\s]|$)/i', $srcset ) ) {
-					$mime = 'image/avif';
-				} elseif ( preg_match( '/\.webp(?:[?#\s]|$)/i', $srcset ) ) {
-					$mime = 'image/webp';
-				}
-				if ( null === $mime ) {
-					return $tag;
-				}
-				if ( preg_match( '/\btype\s*=\s*(["\'])[^"\']*\1/i', $tag ) ) {
-					return preg_replace( '/\btype\s*=\s*(["\'])[^"\']*\1/i', 'type=$1' . $mime . '$1', $tag, 1 ) ?? $tag;
-				}
-				return preg_replace( '/<source\b/i', '<source type="' . $mime . '"', $tag, 1 ) ?? $tag;
-			},
-			$html
-		) ?? $html;
+						if ( ! preg_match( '/\bsrcset\s*=\s*(["\'])(.*?)\1/i', $tag, $sm ) ) {
+							return $tag;
+						}
 
-		// Pass 1.5: cap img srcset width candidates to the image's declared
-		// width attribute. This keeps responsive sets from advertising larger
-		// resources than the slot's nominal CSS width, which avoids Lighthouse
-		// oversized-image warnings on default WP image blocks.
-		$html = preg_replace_callback(
-			'/<img\b[^>]*>/i',
-			static function ( array $m ): string {
-				$tag = $m[0];
+						$srcset_quote = $sm[1];
+						$srcset_value = $sm[2];
 
-				if ( ! preg_match( '/\bwidth\s*=\s*["\']?(\d+)/i', $tag, $wm ) ) {
-					return $tag;
-				}
-				$max_width = (int) $wm[1];
-				if ( $max_width <= 0 ) {
-					return $tag;
-				}
+						$parts    = self::split_srcset( $srcset_value );
+						$filtered = [];
+						$removed  = false;
 
-				if ( ! preg_match( '/\bsrcset\s*=\s*(["\'])(.*?)\1/i', $tag, $sm ) ) {
-					return $tag;
-				}
+						foreach ( $parts as $part ) {
+							if ( '' === $part['url'] ) {
+								continue;
+							}
 
-				$srcset_quote = $sm[1];
-				$srcset_value = $sm[2];
+							$width    = 0;
+							$densityx = false;
+							if ( preg_match( '/(\d+)w/', $part['descriptor'], $cm ) ) {
+								$width = (int) $cm[1];
+							}
+							if ( preg_match( '/\d+(?:\.\d+)?x/', $part['descriptor'] ) ) {
+								$densityx = true;
+							}
 
-				$parts    = self::split_srcset( $srcset_value );
-				$filtered = [];
-				$removed  = false;
+							if ( $width > 0 && ! $densityx && $width > $max_width ) {
+								$removed = true;
+								continue;
+							}
 
-				foreach ( $parts as $part ) {
-					if ( '' === $part['url'] ) {
-						continue;
-					}
+							$filtered[] = trim( $part['url'] . $part['descriptor'] );
+						}
 
-					$width    = 0;
-					$densityx = false;
-					if ( preg_match( '/(\d+)w/', $part['descriptor'], $cm ) ) {
-						$width = (int) $cm[1];
-					}
-					if ( preg_match( '/\d+(?:\.\d+)?x/', $part['descriptor'] ) ) {
-						$densityx = true;
-					}
+						if ( ! $removed || empty( $filtered ) ) {
+							return $tag;
+						}
 
-					if ( $width > 0 && ! $densityx && $width > $max_width ) {
-						$removed = true;
-						continue;
-					}
+						$new_srcset  = implode( ', ', $filtered );
+						$replacement = 'srcset=' . $srcset_quote . $new_srcset . $srcset_quote;
+						$pos         = strpos( $tag, $sm[0] );
+						if ( false === $pos ) {
+							return $tag;
+						}
 
-					$filtered[] = trim( $part['url'] . $part['descriptor'] );
-				}
-
-				if ( ! $removed || empty( $filtered ) ) {
-					return $tag;
-				}
-
-				$new_srcset = implode( ', ', $filtered );
-				$replacement = 'srcset=' . $srcset_quote . $new_srcset . $srcset_quote;
-				$pos = strpos( $tag, $sm[0] );
-				if ( false === $pos ) {
-					return $tag;
-				}
-
-				return substr_replace( $tag, $replacement, $pos, strlen( $sm[0] ) );
-			},
-			$html
-		) ?? $html;
+						return substr_replace( $tag, $replacement, $pos, strlen( $sm[0] ) );
+					},
+					$html
+				) ?? $html;
+			}
+		}
 
 		// Pass 2: rewrite single URL candidates in src/href attributes and CSS url(...) values.
 		$html = preg_replace_callback(
@@ -595,30 +698,39 @@ class Rewriter {
 	}
 
 	/**
-	 * Scans an uploads directory once and indexes sized `-WxH` siblings for requested images.
+	 * Scans an uploads directory once and indexes every sized `-WxH` sibling in it.
 	 *
 	 * Uses a streaming `opendir()`/`readdir()` pass rather than sorting the entire
 	 * directory, verifies `realpath()` containment inside `$upload_base` to block
-	 * symlinks/traversal, caps scanned entries on huge flat directories, and retains
-	 * only entries matching keys present on the current page.
+	 * symlinks/traversal, and caps scanned entries on huge flat directories (which
+	 * also bounds memory). Indexes the whole directory rather than only the images
+	 * on the current page: fragment-mode callers see one image at a time, and a
+	 * per-image index would rescan the directory for each one.
 	 *
-	 * @param string              $abs_dir     Absolute filesystem path to the directory.
-	 * @param string              $upload_base Absolute filesystem path to the uploads root.
-	 * @param array<string, true> $wanted_keys Lowercased `basename.ext` keys needed from this directory.
+	 * @param string       $abs_dir   Absolute filesystem path to the directory.
+	 * @param string|false $real_base Pre-resolved realpath() of the uploads root.
 	 * @return array<string, list<array{name: string, width: int}>> Variants grouped by key, sorted by width ascending.
 	 */
-	private static function index_directory_variants( string $abs_dir, string $upload_base, array $wanted_keys ): array {
-		if ( empty( $wanted_keys ) || ! is_dir( $abs_dir ) || ! is_readable( $abs_dir ) ) {
+	private static function index_directory_variants( string $abs_dir, string|false $real_base ): array {
+		if ( false === $real_base || ! is_dir( $abs_dir ) || ! is_readable( $abs_dir ) ) {
 			return [];
 		}
 
-		$real_base = realpath( $upload_base );
-		$real_dir  = realpath( $abs_dir );
-		if ( false === $real_base || false === $real_dir ) {
+		$real_dir = realpath( $abs_dir );
+		if ( false === $real_dir ) {
 			return [];
 		}
 		if ( $real_dir !== $real_base && ! str_starts_with( $real_dir, $real_base . DIRECTORY_SEPARATOR ) ) {
 			return [];
+		}
+
+		$cache_key = null;
+		if ( function_exists( 'wp_cache_get' ) ) {
+			$cache_key = 'dir_variants_' . md5( $real_dir . '|' . (int) @filemtime( $real_dir ) );
+			$cached    = wp_cache_get( $cache_key, 'webpavop' );
+			if ( is_array( $cached ) ) {
+				return $cached;
+			}
 		}
 
 		$handle = opendir( $real_dir );
@@ -637,9 +749,6 @@ class Rewriter {
 			}
 
 			$key = strtolower( $m[1] . '.' . $m[4] );
-			if ( ! isset( $wanted_keys[ $key ] ) ) {
-				continue;
-			}
 
 			$indexed[ $key ][] = [
 				'name'  => $entry,
@@ -652,6 +761,10 @@ class Rewriter {
 			usort( $variants, static fn ( array $a, array $b ): int => $a['width'] <=> $b['width'] );
 		}
 		unset( $variants );
+
+		if ( null !== $cache_key && function_exists( 'wp_cache_set' ) ) {
+			wp_cache_set( $cache_key, $indexed, 'webpavop', 5 * MINUTE_IN_SECONDS );
+		}
 
 		return $indexed;
 	}
@@ -850,9 +963,10 @@ NGINX;
 			require_once ABSPATH . 'wp-admin/includes/misc.php';
 		}
 
-		$htaccess_file = \get_home_path() . '.htaccess';
+		$home_path     = \get_home_path();
+		$htaccess_file = $home_path . '.htaccess';
 
-		if ( ! \wp_is_writable( $htaccess_file ) && ! \wp_is_writable( \get_home_path() ) ) {
+		if ( file_exists( $htaccess_file ) ? ! \wp_is_writable( $htaccess_file ) : ! \wp_is_writable( $home_path ) ) {
 			return false;
 		}
 

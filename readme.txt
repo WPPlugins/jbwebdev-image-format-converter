@@ -2,9 +2,9 @@
 Contributors: JONxBLAZE
 Tags: webp, avif, image optimization, performance, convert
 Requires at least: 6.9
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 8.0
-Stable tag: 1.0.13
+Stable tag: 1.0.14
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -60,7 +60,21 @@ No. The URL rewriter checks the browser's `Accept` header and only serves `.avif
 = Can I stop a bulk conversion mid-run? =
 Yes. Click the **Stop** button on the settings page. The current batch will finish and then the process will halt cleanly.
 
+== Screenshots ==
+
+1. The Tools → Format Converter settings page showing media library conversion progress, space saved, WebP/AVIF format controls, and Apache/Nginx server configuration.
+
 == Changelog ==
+
+= 1.0.14 =
+* Performance: Eliminated front-end capability transient queries and admin-only class loading on public requests by checking WebP/AVIF support lazily on relevant admin screens.
+* Performance: Optimized HTML rewriting (`wp_upload_dir( null, false )`, per-directory containment caching before `file_exists()`, gated regex passes, and `filemtime`-keyed object caching for `srcset` variant indexing).
+* Performance: Primed post and meta caches during bulk batches and stats backfills, deduplicated original-file size stats, cached per-attachment conversion checks with single-image GD reuse across WebP and AVIF, and eliminated double allocation in `Settings::get()`.
+* Fixed deprecated `Imagick::flattenImages()` calls on PHP 8.x and preserved transparency for static GIFs in the Imagick fallback.
+* Fixed deactivate → upgrade → reactivate potentially bypassing the `1.0.1` database migration.
+* Fixed Stop and Reset lock race conditions during in-flight bulk batches in both PHP and JavaScript, and updated the "AVIF Generated" tile live per batch.
+* Fixed multisite uninstall running cleanup twice on the main site and hardened `.htaccess` writability checks, backup root `index.php` guards, and clipboard copy fallback.
+* Internal: Removed unused constants, dead CSS/JS classes, shadowed i18n keys, and redundant pre-WP-6.9 compatibility guards.
 
 = 1.0.13 =
 * Changed HTML rewriting to use WordPress's template enhancement output buffer (WordPress 6.9+) instead of opening its own output buffer. The plugin now requires WordPress 6.9.
@@ -178,6 +192,9 @@ Yes. Click the **Stop** button on the settings page. The current batch will fini
 * Initial release.
 
 == Upgrade Notice ==
+
+= 1.0.14 =
+Faster front-end HTML rewriting and zero front-end capability queries, PHP 8.x Imagick fix, live AVIF bulk counter, and Stop/Reset race-condition fixes.
 
 = 1.0.13 =
 Requires WordPress 6.9. HTML rewriting now uses WordPress's output buffer and sends Vary: Accept. Fewer admin notices.

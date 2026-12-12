@@ -26,6 +26,50 @@ if ( ! defined( 'ABSPATH' ) ) {
 class Converter {
 
 	/**
+	 * Per-attachment caches populated during convert() / delete_converted_files()
+	 * and cleared on exit so standalone calls never retain stale state or memory.
+	 *
+	 * @var array<string, bool>
+	 */
+	private array $uploads_dir_cache = [];
+
+	/**
+	 * Per-attachment source path => MIME type cache.
+	 *
+	 * @var array<string, string>
+	 */
+	private array $mime_cache = [];
+
+	/**
+	 * Per-attachment source path => animated GIF cache.
+	 *
+	 * @var array<string, bool>
+	 */
+	private array $animated_gif_cache = [];
+
+	/**
+	 * Single-entry GD image cache so encoding WebP then AVIF for the same source
+	 * file reuses the decoded \GdImage without holding multiple bitmaps in RAM.
+	 *
+	 * @var string|null
+	 */
+	private ?string $last_gd_path = null;
+
+	/**
+	 * Cached \GdImage corresponding to $last_gd_path.
+	 *
+	 * @var \GdImage|null
+	 */
+	private ?\GdImage $last_gd_image = null;
+
+	/**
+	 * Whether per-attachment caching is active for the current convert() call.
+	 *
+	 * @var bool
+	 */
+	private bool $in_attachment_run = false;
+
+	/**
 	 * Converts a single attachment and all its registered sizes to WebP.
 	 *
 	 * Records a `_webpavop_converted` post meta key on success to track
@@ -37,7 +81,8 @@ class Converter {
 	 * @return array{
 	 *   success: bool,
 	 *   message: string,
-	 *   files: array<string, array{source: string, webp: string, status: string}>
+	 *   files: array<string, array{source: string, webp: string, status: string, message: string}>,
+	 *   avif_files?: array<string, array{source: string, avif: string, status: string, message: string}>
 	 * } Result array.
 	 */
 	public function convert( int $attachment_id, ?array $attachment_metadata = null, bool $avif_only = false ): array {
@@ -89,8 +134,33 @@ class Converter {
 		}
 
 		// Retrieve attachment metadata (contains sizes).
-		$metadata = is_array( $attachment_metadata ) ? $attachment_metadata : wp_get_attachment_metadata( $attachment_id );
-		$paths    = webpavop_get_attachment_file_paths( $file_path, $metadata );
+		$metadata    = is_array( $attachment_metadata ) ? $attachment_metadata : wp_get_attachment_metadata( $attachment_id );
+		$paths       = webpavop_get_attachment_file_paths( $file_path, $metadata );
+		$avif_active = webpavop_avif_active();
+
+		$this->in_attachment_run                         = true;
+		$this->uploads_dir_cache[ dirname( $file_path ) ] = true;
+
+		try {
+			$quality      = $avif_only ? 0 : (int) Settings::get( 'quality' );
+			$avif_quality = $avif_active ? (int) Settings::get( 'avif_quality' ) : 0;
+
+			// Process each size for WebP then AVIF back-to-back so a GD-decoded
+			// image can be reused immediately and freed before the next size.
+			foreach ( $paths as $size_name => $path ) {
+				if ( ! $avif_only ) {
+					$result['files'][ $size_name ] = $this->convert_single_file( $path, $quality );
+				}
+				if ( $avif_active ) {
+					$result['avif_files'][ $size_name ] = $this->convert_single_file_avif( $path, $avif_quality );
+				}
+				// Release the cached GdImage before moving to the next size.
+				$this->last_gd_path  = null;
+				$this->last_gd_image = null;
+			}
+		} finally {
+			$this->reset_attachment_caches();
+		}
 
 		// AVIF backfill: the WebP step already ran for this attachment, so don't
 		// redo it (and don't re-encode WebPs that were discarded as "not smaller").
@@ -98,13 +168,6 @@ class Converter {
 			$result['success'] = true;
 			$result['message'] = __( 'Conversion complete.', 'jbwebdev-image-format-converter' );
 		} else {
-			$quality = (int) Settings::get( 'quality' );
-
-			// Convert the full-size image and every registered thumbnail size.
-			foreach ( $paths as $size_name => $path ) {
-				$result['files'][ $size_name ] = $this->convert_single_file( $path, $quality );
-			}
-
 			// Overall success follows the full-size result: 'converted' means a
 			// fresh WebP was written; 'skipped' means there is nothing more to do
 			// (WebP exists, not smaller, or animated GIF). Both mark the attachment
@@ -127,15 +190,9 @@ class Converter {
 			}
 		}
 
-		// AVIF conversion — runs independently of the WebP outcome while active.
-		if ( webpavop_avif_active() ) {
-			$avif_quality = (int) Settings::get( 'avif_quality' );
-
-			foreach ( $paths as $size_name => $path ) {
-				$result['avif_files'][ $size_name ] = $this->convert_single_file_avif( $path, $avif_quality );
-			}
-
-			if ( 'converted' === $result['avif_files']['full']['status'] ) {
+		// AVIF meta updates — independent of the WebP outcome while active.
+		if ( $avif_active ) {
+			if ( 'converted' === ( $result['avif_files']['full']['status'] ?? '' ) ) {
 				update_post_meta( $attachment_id, '_webpavop_avif_path', webpavop_get_avif_path( $file_path ) );
 			}
 
@@ -147,10 +204,79 @@ class Converter {
 		if ( $result['success'] ) {
 			// Force recalculation of saved size and update meta.
 			delete_post_meta( $attachment_id, '_webpavop_size_saved' );
-			webpavop_get_attachment_size_saved( $attachment_id );
+			webpavop_get_attachment_size_saved( $attachment_id, is_array( $metadata ) ? $metadata : null );
 		}
 
 		return $result;
+	}
+
+	/**
+	 * Clears per-attachment caches and releases any cached GdImage.
+	 *
+	 * @return void
+	 */
+	private function reset_attachment_caches(): void {
+		$this->in_attachment_run  = false;
+		$this->uploads_dir_cache  = [];
+		$this->mime_cache         = [];
+		$this->animated_gif_cache = [];
+		$this->last_gd_path       = null;
+		$this->last_gd_image      = null;
+	}
+
+	/**
+	 * Validates uploads containment, caching per directory during attachment runs.
+	 *
+	 * @param string $path File path to check.
+	 * @return bool True if the file's directory is within uploads.
+	 */
+	private function is_in_uploads_cached( string $path ): bool {
+		if ( ! $this->in_attachment_run ) {
+			return webpavop_is_path_in_uploads( $path );
+		}
+
+		$dir = dirname( $path );
+		if ( ! array_key_exists( $dir, $this->uploads_dir_cache ) ) {
+			$this->uploads_dir_cache[ $dir ] = webpavop_is_path_in_uploads( $path );
+		}
+
+		return $this->uploads_dir_cache[ $dir ];
+	}
+
+	/**
+	 * Resolves a source file's MIME type, caching per path during attachment runs.
+	 *
+	 * @param string $source_path Absolute path to the source image.
+	 * @return string MIME type string.
+	 */
+	private function get_mime_cached( string $source_path ): string {
+		if ( ! $this->in_attachment_run ) {
+			return webpavop_get_mime_type( $source_path );
+		}
+
+		if ( ! array_key_exists( $source_path, $this->mime_cache ) ) {
+			$this->mime_cache[ $source_path ] = webpavop_get_mime_type( $source_path );
+		}
+
+		return $this->mime_cache[ $source_path ];
+	}
+
+	/**
+	 * Checks whether a GIF file is animated, caching per path during attachment runs.
+	 *
+	 * @param string $source_path Absolute path to the GIF file.
+	 * @return bool True if animated.
+	 */
+	private function is_animated_gif_cached( string $source_path ): bool {
+		if ( ! $this->in_attachment_run ) {
+			return webpavop_is_animated_gif( $source_path );
+		}
+
+		if ( ! array_key_exists( $source_path, $this->animated_gif_cache ) ) {
+			$this->animated_gif_cache[ $source_path ] = webpavop_is_animated_gif( $source_path );
+		}
+
+		return $this->animated_gif_cache[ $source_path ];
 	}
 
 	/**
@@ -209,7 +335,7 @@ class Converter {
 			return $file_result;
 		}
 
-		if ( ! webpavop_is_path_in_uploads( $source_path ) ) {
+		if ( ! $this->is_in_uploads_cached( $source_path ) ) {
 			$file_result['message'] = __( 'Source path is outside the uploads directory.', 'jbwebdev-image-format-converter' );
 			return $file_result;
 		}
@@ -228,8 +354,8 @@ class Converter {
 		}
 
 		// Skip animated GIFs to preserve animation.
-		$mime = webpavop_get_mime_type( $source_path );
-		if ( 'image/gif' === $mime && webpavop_is_animated_gif( $source_path ) ) {
+		$mime = $this->get_mime_cached( $source_path );
+		if ( 'image/gif' === $mime && $this->is_animated_gif_cached( $source_path ) ) {
 			$file_result['status']  = 'skipped';
 			$file_result['message'] = __( 'Animated GIF skipped to preserve animation.', 'jbwebdev-image-format-converter' );
 			return $file_result;
@@ -337,11 +463,6 @@ class Converter {
 			return false;
 		}
 
-		// Check that this editor actually supports WebP output.
-		if ( ! $editor->supports_mime_type( 'image/webp' ) ) {
-			return false;
-		}
-
 		$editor->set_quality( $quality );
 
 		$saved = $editor->save( $webp_path, 'image/webp' );
@@ -351,7 +472,15 @@ class Converter {
 		// can leave a 0-byte file and still report success. Require real bytes here
 		// so a fake "success" doesn't block the GD/Imagick fallbacks below from
 		// getting a chance to actually produce a valid file.
-		if ( is_wp_error( $saved ) || ! file_exists( $webp_path ) ) {
+		clearstatcache( true, $webp_path );
+		if ( is_wp_error( $saved ) ) {
+			if ( file_exists( $webp_path ) && 0 === (int) filesize( $webp_path ) ) {
+				wp_delete_file( $webp_path );
+			}
+			return false;
+		}
+
+		if ( ! file_exists( $webp_path ) ) {
 			return false;
 		}
 
@@ -382,9 +511,17 @@ class Converter {
 		}
 
 		try {
-			$image = $this->gd_load( $source_path );
-			if ( null === $image ) {
-				return false;
+			if ( $this->in_attachment_run && $this->last_gd_path === $source_path && $this->last_gd_image instanceof \GdImage ) {
+				$image = $this->last_gd_image;
+			} else {
+				$image = $this->gd_load( $source_path, $this->get_mime_cached( $source_path ) );
+				if ( null === $image ) {
+					return false;
+				}
+				if ( $this->in_attachment_run ) {
+					$this->last_gd_path  = $source_path;
+					$this->last_gd_image = $image;
+				}
 			}
 
 			// IMG_WEBP_LOSSLESS is passed in place of a quality value to request
@@ -410,10 +547,11 @@ class Converter {
 	 * GIF is indexed, as are many "PNG-8" logos/icons). Promoting is a no-op for
 	 * images that already are truecolor.
 	 *
-	 * @param string $source_path Absolute path to the source image.
+	 * @param string      $source_path Absolute path to the source image.
+	 * @param string|null $mime        Optional pre-resolved MIME type.
 	 * @return \GdImage|null The loaded image, or null when it can't be read.
 	 */
-	private function gd_load( string $source_path ): ?\GdImage {
+	private function gd_load( string $source_path, ?string $mime = null ): ?\GdImage {
 		$loaders = [
 			'image/jpeg'     => 'imagecreatefromjpeg',
 			'image/png'      => 'imagecreatefrompng',
@@ -423,7 +561,7 @@ class Converter {
 			'image/x-ms-bmp' => 'imagecreatefrombmp',
 		];
 
-		$mime   = webpavop_get_mime_type( $source_path );
+		$mime   = $mime ?? webpavop_get_mime_type( $source_path );
 		$loader = $loaders[ $mime ] ?? null;
 		if ( null === $loader || ! function_exists( $loader ) ) {
 			return null;
@@ -478,18 +616,6 @@ class Converter {
 				$imagick->setImageCompressionQuality( $quality );
 			}
 
-			// Flatten onto white to handle transparency for non-PNG formats.
-			if ( 'image/png' !== webpavop_get_mime_type( $source_path ) ) {
-				$imagick->setImageBackgroundColor( 'white' );
-				$flattened = $imagick->flattenImages();
-				if ( $flattened instanceof \Imagick ) {
-					// Destroy the pre-flatten instance before replacing the reference;
-					// $flattened is released in the finally block below.
-					$imagick->destroy();
-					$imagick = $flattened;
-				}
-			}
-
 			$success = $imagick->writeImage( $target_path );
 		} catch ( \ImagickException $e ) {
 			webpavop_log( sprintf( 'Imagick %s encode failed for %s: %s', strtoupper( $format ), $source_path, $e->getMessage() ) );
@@ -522,23 +648,28 @@ class Converter {
 		$paths         = webpavop_get_attachment_file_paths( $file_path, wp_get_attachment_metadata( $attachment_id ) );
 		$backup_folder = (string) Settings::get( 'backup_folder' );
 
-		foreach ( $paths as $path ) {
-			$webp_path = webpavop_get_webp_path( $path );
-			if ( webpavop_is_path_in_uploads( $webp_path ) && file_exists( $webp_path ) ) {
-				wp_delete_file( $webp_path );
-			}
+		$this->in_attachment_run = true;
+		try {
+			foreach ( $paths as $path ) {
+				$webp_path = webpavop_get_webp_path( $path );
+				if ( $this->is_in_uploads_cached( $webp_path ) && file_exists( $webp_path ) ) {
+					wp_delete_file( $webp_path );
+				}
 
-			// Delete AVIF regardless of whether avif_enabled is currently on — a file
-			// generated when AVIF was enabled must be cleaned up even if later disabled.
-			$avif_path = webpavop_get_avif_path( $path );
-			if ( webpavop_is_path_in_uploads( $avif_path ) && file_exists( $avif_path ) ) {
-				wp_delete_file( $avif_path );
-			}
+				// Delete AVIF regardless of whether avif_enabled is currently on — a file
+				// generated when AVIF was enabled must be cleaned up even if later disabled.
+				$avif_path = webpavop_get_avif_path( $path );
+				if ( $this->is_in_uploads_cached( $avif_path ) && file_exists( $avif_path ) ) {
+					wp_delete_file( $avif_path );
+				}
 
-			$backup_path = webpavop_get_backup_path( $path, $backup_folder );
-			if ( webpavop_is_path_in_uploads( $backup_path ) && file_exists( $backup_path ) ) {
-				wp_delete_file( $backup_path );
+				$backup_path = webpavop_get_backup_path( $path, $backup_folder );
+				if ( $this->is_in_uploads_cached( $backup_path ) && file_exists( $backup_path ) ) {
+					wp_delete_file( $backup_path );
+				}
 			}
+		} finally {
+			$this->reset_attachment_caches();
 		}
 	}
 
@@ -570,14 +701,19 @@ class Converter {
 			return false;
 		}
 
-		if ( ! webpavop_is_path_in_uploads( $backup_path ) ) {
+		if ( ! $this->is_in_uploads_cached( $backup_path ) ) {
 			return false;
 		}
 
-		// Drop a silent index.php so the backup directory can't be browsed via HTTP.
-		$index = $backup_dir . DIRECTORY_SEPARATOR . 'index.php';
-		if ( ! file_exists( $index ) ) {
-			file_put_contents( $index, '<?php // Silence is golden.' );
+		// Drop a silent index.php in both the backup root and leaf YYYY/MM directory
+		// so neither level can be browsed via HTTP.
+		$upload_dir  = wp_upload_dir( null, false );
+		$backup_root = trailingslashit( $upload_dir['basedir'] ) . $backup_folder;
+		foreach ( array_unique( [ $backup_root, $backup_dir ] ) as $dir_to_guard ) {
+			$index = $dir_to_guard . DIRECTORY_SEPARATOR . 'index.php';
+			if ( is_dir( $dir_to_guard ) && ! file_exists( $index ) ) {
+				file_put_contents( $index, '<?php // Silence is golden.' );
+			}
 		}
 
 		return copy( $source_path, $backup_path );

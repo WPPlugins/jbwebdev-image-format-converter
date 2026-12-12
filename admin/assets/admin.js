@@ -23,9 +23,10 @@
 	// State
 	// -----------------------------------------------------------------------
 
-	/** @type {{ running: boolean, cursor: number, converted: number, skipped: number, failed: number, pending: number }} */
+	/** @type {{ running: boolean, runId: number, cursor: number, converted: number, skipped: number, failed: number, pending: number, runPending0: number }} */
 	const state = {
 		running:   false,
+		runId:     0,
 		cursor:    0,
 		converted: 0,
 		skipped:   0,
@@ -41,8 +42,9 @@
 
 	let $startBtn, $stopBtn, $resetBtn, $bulkProgress, $bulkBar, $bulkPct,
 		$bulkStatusText, $bulkLogWrap, $bulkLog, $bulkSummary,
-		$statTotal, $statConverted, $statPending, $statSavings, $progressBar, $progressFill,
-		$progressPct, $bulkPending, $bulkHint, $resumeNotice, $resumeNoticeText;
+		$statTotal, $statConverted, $statPending, $statAvifConverted, $statSavings,
+		$progressBar, $progressFill, $progressPct, $bulkPending, $bulkHint,
+		$resumeNotice, $resumeNoticeText;
 
 	// -----------------------------------------------------------------------
 	// Initialisation
@@ -70,10 +72,11 @@
 		$bulkLogWrap    = $( '#webpavop-bulk-log-wrap' );
 		$bulkLog        = $( '#webpavop-bulk-log' );
 		$bulkSummary    = $( '#webpavop-bulk-summary' );
-		$statTotal      = $( '#webpavop-stat-total' );
-		$statConverted  = $( '#webpavop-stat-converted' );
-		$statPending    = $( '#webpavop-stat-pending' );
-		$statSavings    = $( '#webpavop-stat-savings' );
+		$statTotal         = $( '#webpavop-stat-total' );
+		$statConverted     = $( '#webpavop-stat-converted' );
+		$statPending       = $( '#webpavop-stat-pending' );
+		$statAvifConverted = $( '#webpavop-stat-avif-converted' );
+		$statSavings       = $( '#webpavop-stat-savings' );
 		$progressBar    = $( '#webpavop-progress-bar' );
 		$progressFill   = $( '#webpavop-progress-fill' );
 		$progressPct    = $( '#webpavop-progress-pct' );
@@ -107,12 +110,13 @@
 		if ( state.running ) return;
 
 		resetState();
+		state.runId++;
 		state.runPending0 = state.pending;
 		showBulkUI();
 		appendLog( webpavopConfig.i18n.starting, 'info' );
 		state.running = true;
 
-		processBatch();
+		processBatch( state.runId );
 	}
 
 	/**
@@ -127,8 +131,9 @@
 			return;
 		}
 
-		// Stop local scheduling immediately; the server stop signal handles in-flight work.
+		// Stop local scheduling immediately and invalidate any in-flight batch callback.
 		state.running = false;
+		state.runId++;
 		appendLog( webpavopConfig.i18n.stopping, 'warning' );
 		$stopBtn.prop( 'disabled', true );
 
@@ -155,6 +160,8 @@
 	 */
 	function handleResetClick() {
 		state.running = false;
+		state.runId++;
+		$resetBtn.prop( 'disabled', true );
 		appendLog( webpavopConfig.i18n.resetting || webpavopConfig.i18n.reset, 'warning' );
 		$.ajax( {
 			url:    webpavopConfig.ajaxUrl,
@@ -178,6 +185,9 @@
 			} )
 			.fail( function () {
 				appendLog( webpavopConfig.i18n.error, 'error' );
+			} )
+			.always( function () {
+				$resetBtn.prop( 'disabled', false );
 			} );
 	}
 
@@ -188,9 +198,11 @@
 
 	/**
 	 * Sends an AJAX request to process one batch, then schedules the next.
+	 *
+	 * @param {number} runId Monotonic token for the active run; stale responses are ignored.
 	 */
-	function processBatch() {
-		if ( ! state.running ) return;
+	function processBatch( runId ) {
+		if ( ! state.running || runId !== state.runId ) return;
 
 		$.ajax( {
 			url:    webpavopConfig.ajaxUrl,
@@ -200,8 +212,11 @@
 				nonce:  webpavopConfig.nonce,
 			},
 		} )
-			.done( handleBatchResponse )
+			.done( function ( response ) {
+				handleBatchResponse( response, runId );
+			} )
 			.fail( function ( jqXHR, textStatus ) {
+				if ( ! state.running || runId !== state.runId ) return;
 				appendLog( webpavopConfig.i18n.error + ' (' + textStatus + ')', 'error' );
 				stopBulk();
 			} );
@@ -211,8 +226,17 @@
 	 * Processes the server's response for a completed batch.
 	 *
 	 * @param {object} response The parsed JSON response object.
+	 * @param {number} runId    Token for the run that issued this request.
 	 */
-	function handleBatchResponse( response ) {
+	function handleBatchResponse( response, runId ) {
+		if ( ! state.running || runId !== state.runId ) {
+			// A Stop or Reset invalidated this in-flight batch; still refresh stats if present.
+			if ( response && response.success && response.data && response.data.stats ) {
+				updateStats( response.data.stats );
+			}
+			return;
+		}
+
 		if ( ! response.success ) {
 			appendLog( response.data?.message || webpavopConfig.i18n.error, 'error' );
 			stopBulk();
@@ -232,6 +256,9 @@
 		}
 
 		if ( 'stopped' === data.status ) {
+			if ( data.stats ) {
+				updateStats( data.stats );
+			}
 			appendLog( webpavopConfig.i18n.stopped, 'warning' );
 			showSummary( false );
 			return;
@@ -262,7 +289,9 @@
 		updateBulkProgress( computeRunProgressPct(), webpavopConfig.i18n.processing );
 
 		// Recurse for the next batch.
-		setTimeout( processBatch, 200 );
+		setTimeout( function () {
+			processBatch( runId );
+		}, 200 );
 	}
 
 	// -----------------------------------------------------------------------
@@ -302,13 +331,14 @@
 			if ( state.running ) return;
 
 			state.running = true;
+			state.runId++;
 			state.cursor = Number( response.data.cursor || 0 );
 			state.runPending0 = state.pending;
 
 			showBulkUI();
 			showResumeNotice();
 			appendLog( webpavopConfig.i18n.processing, 'info' );
-			processBatch();
+			processBatch( state.runId );
 		} );
 	}
 
@@ -319,7 +349,7 @@
 		if ( ! $resumeNotice.length || ! $resumeNoticeText.length ) return;
 
 		const now = new Date().toLocaleTimeString();
-		const template = webpavopConfig.i18n.resumedAt || webpavopConfig.i18n.resumed || webpavopConfig.i18n.processing;
+		const template = webpavopConfig.i18n.resumedAt || webpavopConfig.i18n.processing;
 		const message = template.includes( '%s' ) ? template.replace( '%s', now ) : template + ' ' + now;
 
 		$resumeNoticeText.text( message );
@@ -378,13 +408,16 @@
 			const k = 1024;
 			const dm = decimals < 0 ? 0 : decimals;
 			const sizes = [ 'B', 'KB', 'MB', 'GB', 'TB' ];
-			const i = Math.floor( Math.log( bytes ) / Math.log( k ) );
+			const i = Math.min( Math.floor( Math.log( bytes ) / Math.log( k ) ), sizes.length - 1 );
 			return parseFloat( ( bytes / Math.pow( k, i ) ).toFixed( dm ) ) + ' ' + sizes[ i ];
 		};
 
 		$statTotal.text( fmt( stats.total ) );
 		$statConverted.text( fmt( stats.converted ) );
 		$statPending.text( fmt( stats.pending ) );
+		if ( typeof stats.avif_converted !== 'undefined' && $statAvifConverted.length ) {
+			$statAvifConverted.text( fmt( stats.avif_converted ) );
+		}
 		// Amber only while work is actually due (DESIGN.md: status colours mean status).
 		$statPending.closest( '.webpavop-stat' ).toggleClass( 'is-due', state.pending > 0 );
 		$bulkPending.text( fmt( stats.pending ) );
@@ -486,10 +519,10 @@
 			const panelId = $btn.attr( 'aria-controls' );
 
 			$tabs.removeClass( 'webpavop-tab--active' ).attr( { 'aria-selected': 'false', tabindex: '-1' } );
-			$panels.removeClass( 'webpavop-tab-panel--active' ).attr( 'hidden', true );
+			$panels.attr( 'hidden', true );
 
 			$btn.addClass( 'webpavop-tab--active' ).attr( 'aria-selected', 'true' ).removeAttr( 'tabindex' );
-			$( '#' + panelId ).addClass( 'webpavop-tab-panel--active' ).removeAttr( 'hidden' );
+			$( '#' + panelId ).removeAttr( 'hidden' );
 		}
 
 		$tabs.on( 'click', function () {
@@ -534,16 +567,21 @@
 			const targetId = $btn.data( 'target' );
 			const text    = $( '#' + targetId ).text();
 
-			if ( navigator.clipboard ) {
-				navigator.clipboard.writeText( text ).then( function () {
-					flashCopySuccess( $btn );
-				} );
-			} else {
-				// Legacy fallback.
+			const legacyCopy = function () {
 				const $ta = $( '<textarea>' ).val( text ).appendTo( 'body' ).select();
 				document.execCommand( 'copy' );
 				$ta.remove();
 				flashCopySuccess( $btn );
+			};
+
+			if ( navigator.clipboard && navigator.clipboard.writeText ) {
+				navigator.clipboard.writeText( text )
+					.then( function () {
+						flashCopySuccess( $btn );
+					} )
+					.catch( legacyCopy );
+			} else {
+				legacyCopy();
 			}
 		} );
 	}

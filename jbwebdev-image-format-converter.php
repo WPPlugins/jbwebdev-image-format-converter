@@ -3,7 +3,7 @@
  * Plugin Name:       JBWEBDEV Image Format Converter
  * Plugin URI:        https://jbwebdev.com/plugin/image-format-converter/
  * Description:       Automatically converts your images to WebP and AVIF using configurable compression quality (plus optional lossless WebP for PNGs), then serves the new formats only to browsers that support them — via HTML rewriting or server rules, no CDN required. Also bulk-converts your entire existing media library in the background.
- * Version:           1.0.13
+ * Version:           1.0.14
  * Requires at least: 6.9
  * Requires PHP:      8.0
  * Author:            Jon Blaze
@@ -24,11 +24,10 @@ if (!defined('ABSPATH')) {
 }
 
 // Define plugin constants.
-define('WEBPAVOP_VERSION', '1.0.13');
+define('WEBPAVOP_VERSION', '1.0.14');
 define('WEBPAVOP_PLUGIN_FILE', __FILE__);
 define('WEBPAVOP_PLUGIN_DIR', plugin_dir_path(__FILE__));
 define('WEBPAVOP_PLUGIN_URL', plugin_dir_url(__FILE__));
-define('WEBPAVOP_TEXT_DOMAIN', 'jbwebdev-image-format-converter');
 define('WEBPAVOP_DB_VERSION', '1.0.1');
 
 // Minimum supported runtime versions. Kept as constants so the runtime gates,
@@ -131,10 +130,18 @@ add_action('plugins_loaded', static function (): void {
  */
 function webpavop_activate(): void
 {
+	$is_fresh_install = false === get_option(\JB_Webdev_Image_Format_Converter\Settings::OPTION_KEY)
+		&& false === get_option('webpavop_db_version');
+
 	// Store defaults as the initial stored settings so upgrades can diff.
 	$defaults = \JB_Webdev_Image_Format_Converter\Settings::defaults();
 	add_option(\JB_Webdev_Image_Format_Converter\Settings::OPTION_KEY, $defaults);
-	update_option('webpavop_db_version', WEBPAVOP_DB_VERSION);
+
+	// Only stamp the DB version on a genuinely fresh install so a deactivate →
+	// upgrade → reactivate cycle still runs pending admin_init migrations.
+	if ($is_fresh_install) {
+		add_option('webpavop_db_version', WEBPAVOP_DB_VERSION);
+	}
 }
 register_activation_hook(WEBPAVOP_PLUGIN_FILE, 'webpavop_activate');
 
