@@ -2,8 +2,8 @@
 /**
  * Plugin Name:       JBWEBDEV Image Format Converter
  * Plugin URI:        https://jbwebdev.com/plugin/image-format-converter/
- * Description:       Automatically converts your images to WebP and AVIF using configurable compression quality (plus optional lossless WebP for PNGs), then serves the new formats only to browsers that support them — via HTML rewriting or server rules, no CDN required. Also bulk-converts your entire existing media library in the background.
- * Version:           1.0.14
+ * Description:       Free local WebP and AVIF converter. Automatically converts uploads and bulk-compresses JPEG, PNG, GIF, and BMP images in your media library with configurable quality (plus optional lossless WebP for PNGs), serving modern formats only to supported browsers — no API keys or CDN required.
+ * Version:           1.0.15
  * Requires at least: 6.9
  * Requires PHP:      8.0
  * Author:            Jon Blaze
@@ -24,7 +24,7 @@ if (!defined('ABSPATH')) {
 }
 
 // Define plugin constants.
-define('WEBPAVOP_VERSION', '1.0.14');
+define('WEBPAVOP_VERSION', '1.0.15');
 define('WEBPAVOP_PLUGIN_FILE', __FILE__);
 define('WEBPAVOP_PLUGIN_DIR', plugin_dir_path(__FILE__));
 define('WEBPAVOP_PLUGIN_URL', plugin_dir_url(__FILE__));

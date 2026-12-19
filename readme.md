@@ -1,17 +1,17 @@
 # JBWEBDEV Image Format Converter
 
-**Version:** 1.0.14
+**Version:** 1.0.15
 **Requires at least:** WordPress 6.9 / PHP 8.0
 **Tested up to:** WordPress 7.2
 **License:** [GPL-2.0-or-later](https://www.gnu.org/licenses/gpl-2.0.html)
 
 ---
 
-Automatically converts uploaded images to next-gen WebP and AVIF formats and serves them to supporting browsers — no CDN required.
+Free local WebP and AVIF converter. Bulk compress JPEG, PNG, GIF, and BMP images and serve them to supported browsers — no API or CDN needed.
 
 ## Overview
 
-JBWEBDEV Image Format Converter is a WordPress plugin that automatically converts your media library images to WebP and AVIF formats using configurable lossy compression quality (with optional lossless WebP encoding for PNGs), reducing file sizes while keeping original files intact.
+JBWEBDEV Image Format Converter is a free, lightweight WordPress image optimizer and WebP/AVIF converter that compresses your media library locally — no external API keys, monthly credits, or CDN required. Automatically convert new uploads and bulk optimize existing JPEG, PNG, GIF, and BMP images into modern next-gen WebP and AVIF formats to reduce file size, save bandwidth and disk space, and improve page speed and Core Web Vitals while keeping original files intact.
 
 ## Features
 
@@ -114,7 +114,7 @@ location ~* ^(.+)\.(jpe?g|png|gif|bmp)$ {
 
 ## Requirements
 
-- WordPress 6.0 or higher
+- WordPress 6.9 or higher
 - PHP 8.0 or higher
 - **Either:** Imagick with WebP support **or** GD with WebP support
 - Apache with `mod_rewrite` enabled (for server-level serving) — or equivalent Nginx config
@@ -172,6 +172,14 @@ Yes — when `mod_headers` is available, the `Vary: Accept` header is set so CDN
 ## Changelog
 
 All notable changes are documented below. Versions follow [Semantic Versioning](https://semver.org/).
+
+---
+
+### 1.0.15 — 2026-12-18
+
+#### Added & Changed
+- **Output Buffer Fallback:** Added automatic fragment-filter fallback (`the_content`, `wp_content_img_tag`, `wp_get_attachment_image`, `post_thumbnail_html`, `widget_text_content`, and `elementor/frontend/the_content`) when WordPress 6.9+'s template enhancement output buffer is disabled (e.g. Elementor 4.x), using whole-request caching and single-pass directory indexing.
+- **WordPress.org Search & Readme Optimization:** Updated `readme.txt` tags, short description, overview, compatibility summary, and FAQs, and tightened the plugin header description.
 
 ---
 
@@ -389,6 +397,9 @@ All notable changes are documented below. Versions follow [Semantic Versioning](
 ---
 
 ## Upgrade Notice
+
+### 1.0.15
+Adds automatic fragment-filter fallback for sites where the WP 6.9+ output buffer is disabled (e.g. Elementor 4.x), plus updated readme metadata and search-friendly FAQs.
 
 ### 1.0.14
 Faster front-end HTML rewriting and zero front-end capability queries, PHP 8.x Imagick fix, live AVIF bulk counter, and Stop/Reset race-condition fixes.

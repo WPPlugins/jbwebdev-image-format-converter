@@ -1,18 +1,27 @@
 === JBWEBDEV Image Format Converter ===
 Contributors: JONxBLAZE
-Tags: webp, avif, image optimization, performance, convert
+Tags: webp, avif, image optimization, image compression, webp converter
 Requires at least: 6.9
 Tested up to: 7.2
 Requires PHP: 8.0
-Stable tag: 1.0.14
+Stable tag: 1.0.15
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-Converts uploaded images to WebP, and optionally AVIF, and serves them only to browsers that support them — no CDN required.
+Free local WebP and AVIF converter. Bulk compress JPEG, PNG, GIF, and BMP images and serve them to supported browsers — no API or CDN needed.
 
 == Description ==
 
-JBWEBDEV Image Format Converter is a WordPress plugin that automatically converts your media library images to WebP and AVIF formats using configurable lossy compression quality (with optional lossless WebP encoding for PNGs), reducing file sizes while keeping original files intact.
+JBWEBDEV Image Format Converter is a free, lightweight WordPress image optimizer and WebP/AVIF converter that compresses your media library locally — no external API keys, monthly credits, or CDN required.
+
+Automatically convert new uploads and bulk optimize existing JPEG, PNG, GIF, and BMP images into modern next-gen WebP and AVIF formats to reduce file size, save bandwidth and disk space, and improve page speed and Core Web Vitals. Every conversion runs on your own server using PHP's built-in GD or Imagick library, keeping your images private and your original files intact with configurable lossy compression quality (plus optional lossless WebP encoding for PNGs).
+
+= Built for Privacy & Speed =
+
+* **100% free & unlimited** — Convert as many images as you want with no SaaS quotas, API keys, accounts, or paid upsells.
+* **Self-hosted & privacy-friendly** — Zero external HTTP requests or third-party tracking. Your images never leave your server, helping keep media workflows GDPR-friendly.
+* **Zero front-end bloat** — Uses WordPress 6.9+'s template enhancement output buffer with `Vary: Accept` (with automatic fragment-filter fallback if the buffer is disabled), or optional Apache (`.htaccess`) and Nginx server-level rules for zero-PHP overhead.
+* **Honest quality controls** — WebP (default quality `82`) and AVIF (default quality `60`, opt-in) use lossy compression by default so files shrink significantly with minimal visible change, and PNGs can use lossless WebP encoding.
 
 = Key Features =
 
@@ -28,6 +37,13 @@ JBWEBDEV Image Format Converter is a WordPress plugin that automatically convert
 * **Orphan cleanup** — Removes generated WebP/AVIF and backup files when the original attachment is deleted.
 * **CDN-aware rewriting** — Optional CDN base URL so HTML rewriting still matches CDN-served image URLs.
 * **Zero dependencies** — Uses WordPress's own image libraries (GD/Imagick). No Composer required.
+
+= Supported Formats & Compatibility =
+
+* **Source formats:** JPEG (`JPG`), PNG (with optional lossless WebP encoding), static GIF (animated GIFs are safely skipped), and BMP.
+* **Output formats:** WebP (enabled by default) and optional AVIF converter output (requires PHP 8.1+ with GD 2.3.2+, or ImageMagick with libheif).
+* **Responsive markup:** Handles `<img>`, `<picture>`, `<source srcset>`, and CSS `url(...)` image URLs while preserving width and density descriptors.
+* **Hosting & WordPress:** Apache (`.htaccess`), Nginx, and WordPress Multisite compatible.
 
 = Configuration & Usage =
 
@@ -60,11 +76,31 @@ No. The URL rewriter checks the browser's `Accept` header and only serves `.avif
 = Can I stop a bulk conversion mid-run? =
 Yes. Click the **Stop** button on the settings page. The current batch will finish and then the process will halt cleanly.
 
+= Is this plugin free and unlimited? Do I need an API key? =
+Yes. JBWEBDEV Image Format Converter is completely free, self-hosted, and unlimited — no API keys, credits, subscriptions, or external services required. All image compression and conversion run locally on your server, so your media stays private.
+
+= Can I bulk convert existing images in my Media Library? =
+Yes. Use **Start Bulk Conversion** under **Tools → Format Converter** to batch-optimize existing JPEG, PNG, GIF, and BMP images in the background with a live progress bar.
+
+= Does it improve page speed and Core Web Vitals? =
+Serving smaller next-gen WebP and AVIF images reduces image transfer size, lowers bandwidth usage, and helps Lighthouse and Core Web Vitals metrics such as Largest Contentful Paint (LCP). Actual savings depend on your source images and chosen compression quality.
+
+= Does it work with CDNs and page caches? =
+Yes. You can configure an optional CDN base URL for HTML rewriting, and the plugin emits `Vary: Accept` headers so shared caches and CDNs serve the right format to each browser.
+
+= Can I convert PNG, JPEG, GIF, and BMP images to AVIF as well as WebP? =
+Yes. WebP conversion is enabled by default, and you can enable the AVIF converter once your server supports AVIF encoding. Per-format toggles let you opt out individual source formats, and animated GIFs are skipped automatically to preserve animation.
+
 == Screenshots ==
 
 1. The Tools → Format Converter settings page showing media library conversion progress, space saved, WebP/AVIF format controls, and Apache/Nginx server configuration.
 
 == Changelog ==
+
+= 1.0.15 =
+* Added automatic fragment-filter fallback (`the_content`, `wp_content_img_tag`, `wp_get_attachment_image`, `post_thumbnail_html`, `widget_text_content`, and `elementor/frontend/the_content`) when WordPress 6.9+'s template enhancement output buffer is disabled (e.g. Elementor 4.x), with whole-request caching and single-pass directory indexing so image rewriting remains fast.
+* Updated `readme.txt` tags, short description, overview, compatibility summary, and FAQs for clearer WordPress.org search discovery (WebP/AVIF converter, image optimizer, image compression, free local processing, and Core Web Vitals context).
+* Tightened the plugin header description to align with `readme.txt`.
 
 = 1.0.14 =
 * Performance: Eliminated front-end capability transient queries and admin-only class loading on public requests by checking WebP/AVIF support lazily on relevant admin screens.
@@ -192,6 +228,9 @@ Yes. Click the **Stop** button on the settings page. The current batch will fini
 * Initial release.
 
 == Upgrade Notice ==
+
+= 1.0.15 =
+Adds automatic fragment-filter fallback for sites where the WP 6.9+ output buffer is disabled (e.g. Elementor 4.x), plus updated readme metadata and search-friendly FAQs.
 
 = 1.0.14 =
 Faster front-end HTML rewriting and zero front-end capability queries, PHP 8.x Imagick fix, live AVIF bulk counter, and Stop/Reset race-condition fixes.
